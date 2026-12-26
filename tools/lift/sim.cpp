@@ -194,6 +194,8 @@ struct Run {
         }
         pch = next;
     }
+    // whether `v`, among our code, is where the game's place t went, or a jump there
+    bool went(const Lift& L, int t, u64 v) { for (int q = 0; q < 3; q++) { if (HB + L.ins[t].host == v) return true; const u64 o = (v - HB) / 4; if (v < HB || o >= L.out.size() || L.out[o] >> 26 != 18 || L.out[o] & 3) return false; v += int(L.out[o] << 6) >> 6; } return false; }
     int go(u32 start, u64 seed, int limit, string& why, u32& where, bool inside = false) {
         u64 q = seed; auto rnd = [&] { return q = mix(q); };
         for (int r = 0; r < 32; r++) { u64 k = rnd(); u32 v; switch (k & 7) { case 0: case 1: case 2: case 3: v = 0x80D00000u + (u32(k >> 8) & 0x3FFFC); break; case 4: v = u32(k >> 8) & 0x3F; break; case 5: v = -(u32(k >> 8) & 0x3F); break; case 6: v = 0; break; default: v = u32(k >> 16); } g.r[r] = v; h.r[r] = rnd() << 32 | v; g.f[r] = h.f[r] = double(float(int(rnd() & 0xFFFF) - 0x8000) / 32.f); g.p[r] = double(float(int(rnd() & 0xFFFF) - 0x8000) / 32.f); hm.put(ctx::AT + 8 * r, 8, bits(g.p[r])); }
@@ -230,10 +232,10 @@ struct Run {
                     host(w); if (++guard > 60 + int(end - row) / 4) throw Bad{"loop"}; if (ownb) break;
                 }
                 // our link register holds our own addresses
-                for (size_t z = 0; z < gw.size() || z < hw.size(); z++) { if (z >= gw.size() || z >= hw.size()) throw Bad{"number of writes"}; Wr a = gw[z], b = hw[z]; if (a.a >> 8 == 0xCC0080) a.a = 0xCC008000u; if (a.v != b.v && a.n == 4) { int t = L.at(u32(a.v)); if (t >= 0 && (HB + L.ins[t].host == b.v || HB + L.ins[t].host == b.v + 8)) b.v = a.v; else if (a.v == 0x80000100u && b.v == 0xF000) b.v = a.v; } if (a.a == 0xCC008000u && b.a == a.a && a.n == 4 && b.n == 4 && fl(u32(a.v)) != fl(u32(a.v)) && fl(u32(b.v)) != fl(u32(b.v))) continue;  /* no number: this program has one way to write it, a PS3 leaves the bits */
+                for (size_t z = 0; z < gw.size() || z < hw.size(); z++) { if (z >= gw.size() || z >= hw.size()) throw Bad{"number of writes"}; Wr a = gw[z], b = hw[z]; if (a.a >> 8 == 0xCC0080) a.a = 0xCC008000u; if (a.v != b.v && a.n == 4) { int t = L.at(u32(a.v)); if (t >= 0 && (went(L, t, b.v) || went(L, t, b.v + 8))) b.v = a.v; else if (a.v == 0x80000100u && b.v == 0xF000) b.v = a.v; } if (a.a == 0xCC008000u && b.a == a.a && a.n == 4 && b.n == 4 && fl(u32(a.v)) != fl(u32(a.v)) && fl(u32(b.v)) != fl(u32(b.v))) continue;  /* no number: this program has one way to write it, a PS3 leaves the bits */
                 if (spare[z] || (a.a == b.a && a.v == game::SDA && b.v == game::R13)) continue;
                 if (!(a == b)) { char t[120]; snprintf(t, 120, "write %08X/%d=%llx, ours %08X/%d=%llx", a.a, a.n, (unsigned long long)a.v, b.a, b.n, (unsigned long long)b.v); throw Bad{t}; } } gw.clear(); hw.clear(); spare.clear();
-                for (int r = 0; r < 32; r++) if (r != 2 && r != 13 && (L.glive[k] & regs) >> r & 1 && u32(g.r[r]) != u32(h.r[r])) { if (u32(g.r[r]) >> 16 == 0xE000 && u32(h.r[r]) == (game::LOCKED_CACHE | u32(g.r[r]) & 0xFFFF)) continue; int t = L.at(u32(g.r[r])); if ((t >= 0 && (HB + L.ins[t].host == u32(h.r[r]) || HB + L.ins[t].host == u32(h.r[r]) + 8)) || (u32(g.r[r]) == 0x80000100u && u32(h.r[r]) == 0xF000)) continue; char x[90]; snprintf(x, 90, "r%d %08X, ours %016llx", r, u32(g.r[r]), (unsigned long long)h.r[r]); throw Bad{x}; }
+                for (int r = 0; r < 32; r++) if (r != 2 && r != 13 && (L.glive[k] & regs) >> r & 1 && u32(g.r[r]) != u32(h.r[r])) { if (u32(g.r[r]) >> 16 == 0xE000 && u32(h.r[r]) == (game::LOCKED_CACHE | u32(g.r[r]) & 0xFFFF)) continue; int t = L.at(u32(g.r[r])); if ((t >= 0 && (went(L, t, u32(h.r[r])) || went(L, t, u32(h.r[r]) + 8))) || (u32(g.r[r]) == 0x80000100u && u32(h.r[r]) == 0xF000)) continue; char x[90]; snprintf(x, 90, "r%d %08X, ours %016llx", r, u32(g.r[r]), (unsigned long long)h.r[r]); throw Bad{x}; }
                 for (int r = 0; r < 32; r++) if ((L.flive[k] & sure) >> r & 1 && bits(g.f[r]) != bits(h.f[r])) { char x[90]; snprintf(x, 90, "f%d %g, ours %g", r, g.f[r], h.f[r]); throw Bad{x}; }
                 const bool jumpsNext = k + 1 < int(L.ins.size()) && (L.ins[k + 1].w == 0x4E800421u || L.ins[k + 1].w == 0x4E800420u) && L.ins[k + 1].at == pc + 4 && (n.w & 0xFC1FFFFFu) == 0x7C0903A6u;
                 if (jumpsNext && L.at(u32(g.ctr)) < 0) throw Out();
@@ -241,7 +243,7 @@ struct Run {
                 const u32 ours7 = h.cr & 15; const bool jumped = n.w == 0x4E800421u || n.w == 0x4E800420u; if ((jumpsNext || jumped) && (g.cr ^ h.cr) & 15) lost7 = true; if (jumpsNext || jumped) h.cr = (h.cr & ~15u) | (g.cr & 15);
                 if (g.cr != h.cr) { char x[60]; snprintf(x, 60, "cr %08X, ours %08X", g.cr, h.cr); throw Bad{x}; } if (g.ca != h.ca) throw Bad{"carry"}; if (u32(g.ctr) == ~0u) throw Out(); if (u32(g.ctr) != u32(h.ctr) && L.at(u32(g.ctr)) < 0) throw Bad{"ctr"}; if (h.ctr >> 32) throw Bad{"ctr, top half"};
                 if (h.r[1] >> 32) throw Bad{"stack pointer"}; if (h.r[13] != game::R13) throw Bad{"r13"};
-                if (L.at(np) >= 0 && pch != HB + L.ins[L.at(np)].host && pch >= HB) { const size_t off = (pch - HB) / 4; if (off < hostIns.size() && hostIns[off] == 0x48000008u) host(hostIns[off]); }
+                for (int q = 0; q < 3 && L.at(np) >= 0 && pch != HB + L.ins[L.at(np)].host && pch >= HB; q++) { const size_t off = (pch - HB) / 4; if (off < hostIns.size() && hostIns[off] >> 26 == 18 && !(hostIns[off] & 3)) host(hostIns[off]); else break; }   // jumps to where the piece went
                 int nk = L.at(np); if (np == 0x80000100u) { if (pch != 0xF000) throw Bad{"return"}; return steps + 1; }
                 // a jump through a register made of a random number
                 if (nk < 0) return steps + 1;

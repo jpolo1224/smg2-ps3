@@ -28,6 +28,8 @@ bool Lift::load(const string& disc) {
     im.pointer = [](void* u, u32, u32 v) { if (!(v & 3)) ((Lift*)u)->entries.insert(v); };
     auto dol = rd(disc + "/sys/main.dol");
     if (!game::load_dol(im, dol.data(), dol.size())) { fprintf(stderr, "%s\n", im.error); return false; }
+    // which pieces ran in recorded play: a bit for each instruction of the game's code, from tools/often.py
+    if (FILE* f = fopen(getenv("LIFT_OFTEN") ? getenv("LIFT_OFTEN") : "tools/lift/often.bin", "rb")) { uint32_t a = 0x80004000u; for (int c; (c = fgetc(f)) != EOF; a += 32) for (int b = 0; b < 8; b++) if (c >> b & 1) often.insert(a + 4 * b); fclose(f); }
     return true;
 }
 
@@ -948,16 +950,51 @@ void Lift::run() {
         end(); count["rows in another order"] = int(rows); count["instructions in another place"] = int(moved);
     }
     whole.assign(N, 1); { int most = -1; for (int k = 0; k < N; k++) { for (int q = 0; q < ins[k].n; q++) most = std::max(most, by[ins[k].first + q]); whole[k] = most <= k; } }
-    // ---- places; a conditional branch reaches 32 KB, the ones that no longer do become two
-    for (bool more = true; more;) {
-        more = false; u32 h = 0; for (auto& n : ins) { n.host = h; h += 4 * (n.n + (n.wide ? 2 : 0)); }
-        for (auto& n : ins) if (!n.wide) for (int q = 0; q < n.n; q++) { Op& o = ops[n.first + q]; if (o.kind == 2) { int d = int(ins[at(o.to)].host) - int(n.host + 4 * q); if (d > 32764 || d < -32768) n.wide = more = true; } }
+    // ---- places. A piece begins where something jumps to, or where it can. The pieces that ran in recorded play stand in a row,
+    // in the game's order, and the others behind all of them: a PS3 fetches 128 bytes at a time and keeps 32 KB, and half of
+    // what the game's functions consist of hardly ever runs. Where a piece went on into one that is elsewhere now, a jump
+    // follows it; a jump over such a piece is turned around, so that what usually happens needs none.
+    struct Piece { int from, to; bool hot; int link; bool turned; }; vector<Piece> pieces;
+    for (int k = 0; k < N; k++) { if (!k || ins[k].leader || ins[k].at != ins[k - 1].at + 4) pieces.push_back({k, k, often.count(ins[k].at) != 0, -1, false}); pieces.back().to = k + 1; }
+    vector<int> row; for (int hot = 1; hot >= 0; hot--) for (int p = 0; p < int(pieces.size()); p++) if (pieces[p].hot == bool(hot)) row.push_back(p);
+    for (size_t r = 0; r < row.size(); r++) {
+        const int p = row[r]; Piece& P = pieces[p]; const Ins& last = ins[P.to - 1]; if (P.to >= N || ins[P.to].at != last.at + 4 || (r + 1 < row.size() && row[r + 1] == p + 1)) continue;
+        Op* o = last.n ? &ops[last.first + last.n - 1] : nullptr; if (o && ((o->kind == 1 && !(o->w & 1)) || o->w == 0x4E800020 || o->w == 0x4E800420)) continue;
+        const u32 BO = o ? o->w >> 21 & 31 : 0; const bool turns = (BO & 0x14) == 4 || (BO & 0x14) == 0x10;      // on a condition alone, or on the counter alone
+        if (o && o->kind == 2 && !(o->w & 1) && turns && r + 1 < row.size() && at(o->to) == pieces[row[r + 1]].from) {
+            o->w ^= (BO & 0x14) == 4 ? 8u << 21 : 2u << 21; const bool said = (BO & 0x14) == 4 ? BO & 2 : BO & 8; if (said) o->w ^= 1u << 21; o->to = ins[P.to].at; P.turned = true; count["jump turned around"]++;
+        } else { P.link = P.to; count["jump to the piece that followed"]++; }
     }
-    for (auto& n : ins) for (int q = 0; q < n.n; q++) {
-        Op o = ops[n.first + q]; u32 here = u32(out.size()) * 4; from.resize(out.size() + (o.kind == 2 && n.wide ? 3 : 1), by[n.first + q]);
-        if (!o.kind) out.push_back(o.w);
-        else if (o.kind == 1) out.push_back(o.w | (ins[at(o.to)].host - here & 0x03FFFFFCu));
-        else if (!n.wide) out.push_back(o.w | (ins[at(o.to)].host - here & 0xFFFCu));
-        else { out.push_back((o.w & ~1u) | 8); out.push_back(0x48000008); out.push_back(0x48000000u | (o.w & 1) | (ins[at(o.to)].host - (here + 8) & 0x03FFFFFCu)); count["far branch"]++; }
+    // a conditional branch reaches 32 KB. Among the pieces in the row those that do not get there jump to a jump, which stand
+    // between them now and then; among the others the branch itself becomes two
+    vector<char> far(ops.size(), 0); vector<u32> stubAt(ops.size(), 0); vector<vector<int>> pool(row.size());       // behind which piece of the row there are jumps, and to where
+    for (bool more = true; more;) {
+        more = false; u32 h = 0, since = 0; vector<int> waiting; for (auto& v : pool) v.clear();
+        for (size_t r = 0; r < row.size(); r++) {
+            const Piece& P = pieces[row[r]]; const u32 begin = h; for (int k = P.from; k < P.to; k++) { Ins& n = ins[k]; n.host = h; h += 4 * (n.n + (n.wide ? 2 : 0)); if (P.hot) for (int q = 0; q < n.n; q++) if (far[n.first + q]) waiting.push_back(int(n.first) + q); }
+            if (P.link >= 0) h += 4;
+            since += h - begin; const bool goesOn = P.turned || (P.link < 0 && r + 1 < row.size() && row[r + 1] == row[r] + 1), lastHot = P.hot && (r + 1 == row.size() || !pieces[row[r + 1]].hot);
+            if (!waiting.empty() && ((since > 12000 && !goesOn) || lastHot)) {
+                std::map<int, u32> to; for (int q : waiting) { const int t = at(ops[q].to); auto e = to.find(t); if (e == to.end()) { e = to.emplace(t, h).first; pool[r].push_back(t); h += 4; } stubAt[q] = e->second; }
+                waiting.clear(); since = 0;
+            }
+        }
+        for (auto& P : pieces) for (int k = P.from; k < P.to; k++) { Ins& n = ins[k]; if (!n.wide) for (int q = 0; q < n.n; q++) { Op& o = ops[n.first + q]; if (o.kind != 2) continue; const int here = int(n.host + 4 * q);
+            if (P.hot && far[n.first + q]) { if (int(stubAt[n.first + q]) - here > 32764) { far[n.first + q] = 0; n.wide = more = true; } continue; }
+            const int d = int(ins[at(o.to)].host) - here; if (d > 32764 || d < -32768) { more = true; if (P.hot && !n.wide) far[n.first + q] = 1; else n.wide = true; } } }
+    }
+    auto put = [&](u32 w, int k) { out.push_back(w); from.push_back(k); };
+    for (size_t r = 0; r < row.size(); r++) { const Piece& P = pieces[row[r]];
+        for (int k = P.from; k < P.to; k++) { const Ins& n = ins[k]; if (n.host != out.size() * 4) bad("a place is not where it was thought");
+            for (int q = 0; q < n.n; q++) {
+                const Op& o = ops[n.first + q]; const u32 here = u32(out.size()) * 4; const int of = by[n.first + q];
+                if (!o.kind) put(o.w, of);
+                else if (o.kind == 1) put(o.w | (ins[at(o.to)].host - here & 0x03FFFFFCu), of);
+                else if (!n.wide) { put(o.w | ((far[n.first + q] ? stubAt[n.first + q] : ins[at(o.to)].host) - here & 0xFFFCu), of); if (far[n.first + q]) count["branch by way of a jump"]++; }
+                else { put((o.w & ~1u) | 8, of); put(0x48000008, of); put(0x48000000u | (o.w & 1) | (ins[at(o.to)].host - (here + 8) & 0x03FFFFFCu), of); count["far branch"]++; }
+            } }
+        if (P.link >= 0) put(0x48000000u | (ins[P.link].host - u32(out.size()) * 4 & 0x03FFFFFCu), P.to - 1);
+        for (int t : pool[r]) put(0x48000000u | (ins[t].host - u32(out.size()) * 4 & 0x03FFFFFCu), P.to - 1);
+        if (P.hot && (r + 1 == row.size() || !pieces[row[r + 1]].hot)) count["bytes in the row of what runs"] = int(out.size()) * 4;
     }
 }

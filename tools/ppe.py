@@ -7,6 +7,7 @@ import os, sys, struct, bisect, collections
 P, C, M = sys.argv[1:4]; N = int(sys.argv[4]) if len(sys.argv) > 4 else 40
 d = open(P, 'rb').read(); pics = struct.unpack('>f', d[:4])[0]; prof = struct.unpack('>%dI' % (len(d) // 4 - 1), d[4:])
 c = open(C, 'rb').read(); code = struct.unpack('>%dI' % (len(c) // 4), c); m = open(M, 'rb').read(); m = struct.unpack('>%dI' % (len(m) // 4), m); at, host = m[0::2], m[1::2]
+import os as os_; words = open(os_.path.join(os_.path.dirname(M), 'words.bin'), 'rb').read(); words = struct.unpack('>%dI' % (len(words) // 4), words)
 F, V, CR, CTR, LR, XER = 32, 64, 96, 104, 105, 106
 LOAD = {32: 4, 33: 4, 34: 1, 35: 1, 40: 2, 41: 2, 42: 2, 43: 2}; STORE = {36: 4, 37: 4, 38: 1, 39: 1, 44: 2, 45: 2}
 XLOAD = {23: 4, 55: 4, 87: 1, 119: 1, 279: 2, 311: 2, 343: 2, 21: 8, 534: 4, 790: 2, 20: 4, 341: 4}; XSTORE = {151: 4, 183: 4, 215: 1, 247: 1, 407: 2, 439: 2, 149: 8, 662: 4, 918: 2, 150: 4}
@@ -85,7 +86,7 @@ while k < K:
     if not freq[k]: k += 1; continue
     ready = [0] * 128; ver = [0] * 32; now = 0; unit = ''; two = 0; last = {}; res = {}
     while k < K and freq[k] and (at[k] not in OURS):
-        w8 = freq[k]; end = host[k + 1] if k + 1 < K else len(code); was = now
+        w8 = freq[k]; end = host[k] + words[k]; was = now
         for h in range(host[k], end):
             if h >= host[k] + 2 and code[h - 2] == 0x409E000C: break  # the way that is hardly ever taken: another target than the usual one
             S, R, lat, u, mem, more, reason = dec(code[h]); ins += w8; t0 = now

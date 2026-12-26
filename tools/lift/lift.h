@@ -36,6 +36,7 @@ struct Lift {
     struct Op { uint32_t w; uint32_t to; uint8_t kind; };  // kind 0: as it is, 1: b/bl, 2: bc
     struct Ins { uint32_t at, w; uint32_t first; uint16_t n; bool leader, wide; uint32_t host; };
     std::vector<Ins> ins; std::vector<Op> ops; std::vector<uint32_t> out;
+    std::set<uint32_t> often;                 // where pieces begin that ran in recorded play: they stand together, all others behind them
     std::vector<char> whole;                  // per instruction of the game: ours has done it and all before it, and nothing that comes later (order.cpp)
     std::vector<int> by, from;                // which instruction of the game each of `ops` and of `out` stands for
     std::vector<int32_t> index;               // by (address - MEM1) / 4
