@@ -84,6 +84,8 @@ static u32 spu_done_min(void)
 
 /* Wake every consumer that went to sleep. After a HEAD store: the sync is what
  * keeps "HEAD written, then the number read" in that order (see vtx_spu.c). */
+static u32 s_wake_at;          /* the job at which they were woken last */
+u64 g_spu_signals;             /* system calls made to wake them, for the log */
 static void spu_wake(void)
 {
     u32 i;
@@ -92,6 +94,7 @@ static void spu_wake(void)
         u32 n = *(volatile u32 *)(s_ring + SPU_OFF_SLEEP + i * SPU_LINE);
         if (n != s_woken[i]) {
             s_woken[i] = n;
+            g_spu_signals++;
             sysSpuThreadWriteSignal(s_thread[i], 0, 1);
         }
     }
@@ -677,9 +680,12 @@ int spu_vtx_submit(const SpuVtxJob *job)
     __asm__ volatile("lwsync" ::: "memory");
     if (g_job_record == 2) jr_job(job);
     *ring_word(SPU_OFF_HEAD) = h + 1;
-    /* Every eighth job, not every one: a wake is a system call. Whoever needs
-     * the results waits in spu_vtx_join, which wakes them all. */
-    if ((h & 7u) == 7u) {
+    /* Every 24th job, not every one: a wake is a system call for each SPU that
+     * sleeps, and they are through with eight jobs before the next eight are
+     * here. The ring holds 64. Whoever needs the results waits in
+     * spu_vtx_join, which wakes them all. */
+    if (h - s_wake_at >= 24u) {
+        s_wake_at = h;
         extern void rsx_ring_release(void);
         spu_wake();
         rsx_ring_release();

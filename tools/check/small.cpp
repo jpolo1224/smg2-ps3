@@ -43,13 +43,15 @@ int main(int c, char** v) {
         // floats have to be numbers, but what follows the last one need not be
         for (u32 i = 0; i < n; i++) for (u32 a = 0; a < k; a++) if (made.attr[a].kind != SVA_COL0 && made.attr[a].kind != SVA_COL1 && made.attr[a].fmt == SVF_F32) for (int q = 0; q < made.attr[a].count; q++) { f32 f = (int(rnd(200001)) - 100000) * 0.01f; u32 w; memcpy(&w, &f, 4); put32(from(i, a) + 4 * q, w); }
         if (!small_format(&g, 0, A, size)) { printf("run %d: not taken\n", r); return 1; }
-        if (!small_put(&g, A, n, size, r * 2654435761u, out)) return 1;
+        const u32 own = rnd(1u << 31) * 2 + 1; const bool one = rnd(3) == 0;
+        if (!small_put(&g, A, n, size, r * 2654435761u, one ? &own : nullptr, out)) return 1;
         for (u32 i = 0; i < n; i++) {
             f32 p[3] = {}, tx[4][2] = {}; u32 col = ~0u;
             for (u32 a = 0; a < k; a++) { const SpuVtxAttr& t = made.attr[a]; const u8* s = from(i, a); if (t.kind == SVA_NRM || t.kind == SVA_COL1) continue;
                 if (t.kind == SVA_COL0) { col = u32(s[0]) << 24 | s[1] << 16 | s[2] << 8 | (t.fmt == SVC_RGB8 ? 255 : s[3]); continue; }
                 for (int q = 0; q < t.count; q++) { f32 x; switch (t.fmt) { case SVF_U8: x = s[q]; break; case SVF_S8: x = int8_t(s[q]); break; case SVF_U16: x = s[2 * q] << 8 | s[2 * q + 1]; break; case SVF_S16: x = int16_t(s[2 * q] << 8 | s[2 * q + 1]); break; default: { u32 w = be(s + 4 * q); memcpy(&x, &w, 4); } }
                     if (t.fmt != SVF_F32) x /= f32(1u << t.frac); if (t.kind == SVA_POS) p[q] = x; else if (q < 2) tx[t.kind - SVA_TEX0][q] = x; } }
+            if (one) col = own;
             f32 m[12]; memcpy(m, &g.xf.mem[(g.xf.mem[0x1018] & 63) * 4], 48); bool ok = out[i].col == col && out[i].nrm[0] == 0 && out[i].nrm[1] == 0 && out[i].nrm[2] == 1 && out[i].pad == r * 2654435761u && !memcmp(tx, out[i].tex, 32);
             for (int q = 0; q < 3; q++) { double w = double(m[4 * q]) * p[0] + double(m[4 * q + 1]) * p[1] + double(m[4 * q + 2]) * p[2] + m[4 * q + 3], big = fabs(m[4 * q] * p[0]) + fabs(m[4 * q + 1] * p[1]) + fabs(m[4 * q + 2] * p[2]) + fabs(m[4 * q + 3]) + 1e-20, e = fabs(w - out[i].pos[q]) / big; if (!(e < 1e-6)) ok = false; if (e > worst) worst = e; }
             if (!ok && bad++ < 5) { printf("run %d corner %u: col %08x/%08x pos %g %g %g tex %g %g / %g %g\n", r, i, out[i].col, col, out[i].pos[0], out[i].pos[1], out[i].pos[2], out[i].tex[0][0], out[i].tex[0][1], tx[0][0], tx[0][1]); for (u32 a = 0; a < k; a++) printf("  kind %d fmt %d mode %d count %d frac %d\n", made.attr[a].kind, made.attr[a].fmt, made.attr[a].mode, made.attr[a].count, made.attr[a].frac); }

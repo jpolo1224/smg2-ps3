@@ -717,6 +717,6 @@ void gx_overlay_end(void)
     g->xf.mirror_dirty_nrm = ~0u;
     { extern u32 g_bp_rest_generation; g_bp_rest_generation++; }
     g_bp_generation++; g_xf_generation++; g_cp_generation++;
-    { extern u32 g_xf_rest_generation; g_xf_rest_generation++; }
+    { extern u32 g_xf_rest_generation, g_xf_mat_generation; g_xf_rest_generation++; g_xf_mat_generation++; }
     g_prog_generation++; g_xf_light_generation++; g_xf_post_generation++;
 }

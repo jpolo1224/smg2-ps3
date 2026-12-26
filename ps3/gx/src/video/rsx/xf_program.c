@@ -349,6 +349,18 @@ static void emit_light(VPEmitter *e, unsigned light, unsigned attn,
 /* Control port `xfshow`: 0 normal, 1 material, 2 lighting, 3 red, 4 raw attribute. */
 int g_xf_show_mode;
 
+/* The first channel's colour with the corners instead of in a constant: small shapes that differ in it share a draw
+ * (gx_render.c). Set before a program is asked for; part of its key. */
+unsigned g_xf_mat_carry;
+
+/* Only where that colour is all there is to the channel: from the register, with no light, for colour and alpha alike. */
+int xf_can_carry_mat(const GXState *g)
+{
+    const u32 c = g->xf.mem[0x100E], a = g->xf.mem[0x1010];
+    return (g_gx_state_mask & GX_STATE_LIGHTING) && g->xf.num_colorchans >= 1 &&
+           !LIT_ENABLE(c) && !LIT_ENABLE(a) && !LIT_MATSRC(c) && !LIT_MATSRC(a);
+}
+
 static void emit_channel(VPEmitter *e, const GXState *g, unsigned chan,
                          unsigned *lights_used, int keep)
 {
@@ -361,11 +373,11 @@ static void emit_channel(VPEmitter *e, const GXState *g, unsigned chan,
 
     /* XR_MAT holds the material colour: the vertex's, or the register's. */
     vp_emit_vec(e, VP_VEC_MOV, XR_MAT, 0, rgbmask, 0,
-                LIT_MATSRC(ccol) ? vp_input(vin)
+                LIT_MATSRC(ccol) || (g_xf_mat_carry && !chan) ? vp_input(vin)
                                  : vp_const(XF_CONST_MATERIAL(chan)),
                 vp_none(), vp_none());
     vp_emit_vec(e, VP_VEC_MOV, XR_MAT, 0, VP_MASK_W, 0,
-                LIT_MATSRC(calp) ? vp_input(vin)
+                LIT_MATSRC(calp) || (g_xf_mat_carry && !chan) ? vp_input(vin)
                                  : vp_const(XF_CONST_MATERIAL(chan)),
                 vp_none(), vp_none());
 
@@ -983,6 +995,7 @@ u64 xf_state_hash(const GXState *g)
     if ((g_gx_state_mask & GX_STATE_LIGHTING) && g->xf.num_colorchans >= 1) {
         MIX(g->xf.mem[0x100E]); MIX(g->xf.mem[0x100F]);
         MIX(g->xf.mem[0x1010]); MIX(g->xf.mem[0x1011]);
+        MIX(g_xf_mat_carry);
     }
 
     /* Fog: only whether a coordinate is generated at all, and by which of the
