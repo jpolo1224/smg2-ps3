@@ -5221,7 +5221,7 @@ static void on_draw_run(void *ctx, const GXState *g, unsigned vat, u32 cmd_addr,
     u8 op;
 
     g_run_calls++;
-    if (!g_batch_enable || g_xf_mirror || g_draw_win_max || g_draw_minverts ||
+    if (!g_batch_enable || g_xf_mirror || g_draw_win_max || g_draw_skip_max || g_draw_minverts ||
         !g_spu_scan_on || s_ft_on || !spu_vtx_active()) {
         run_singly(ctx, g, vat, cmd_addr, cmd_bytes, vsize);
         return;
