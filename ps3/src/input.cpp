@@ -5,6 +5,9 @@
 #include "ps3_runtime.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <sys/stat.h>
 #include <io/pad.h>
 
 namespace {
@@ -78,6 +81,29 @@ void introduce() {
     if (s_told == 0 && s_here && at(CONNECT) && follow(follow(at(GAME), 0x20), 0x24)) { s_told = 1; answer(at(CONNECT), 0, 0); ps3_log("[pad] the game hears of a remote\n"); }
     else if (s_told == 1 && s_extension) { s_told = 2; answer(s_extension, 0, NUNCHUK); }
 }
+// debug/pad.txt: what is pressed, for tests nobody plays: lines of "refreshes buttons leftX leftY pointerX pointerY", the
+// buttons letters (X O S T cross, circle, square, triangle, L R 1, + - start and select, u d l r, or . for none), the stick
+// -100 to 100 with up positive, the pointer -100 to 100 with down positive or 999 to leave it. It is removed when read.
+struct Step { int fields; char buttons[12]; int lx, ly, px, py; } s_steps[256]; int s_stepCount, s_step, s_stepDone;
+bool played() {
+    static const char file[] = "/dev_hdd0/game/" PS3_ID "/USRDIR/debug/pad.txt"; static int asks = -1, wait; struct stat st;
+    if (asks < 0) asks = !stat("/dev_hdd0/game/" PS3_ID "/USRDIR/debug", &st);
+    if (!asks) return false;
+    if (s_step >= s_stepCount) {
+        if (++wait < 15) return false;
+        wait = 0; FILE* f = std::fopen(file, "r"); if (!f) return false;
+        s_stepCount = s_step = s_stepDone = 0; Step p;
+        while (s_stepCount < 256 && std::fscanf(f, "%d %11s %d %d %d %d", &p.fields, p.buttons, &p.lx, &p.ly, &p.px, &p.py) == 6) s_steps[s_stepCount++] = p;
+        std::fclose(f); std::remove(file); ps3_log("[pad] %d steps to play\n", s_stepCount); if (!s_stepCount) return false;
+    }
+    const Step& p = s_steps[s_step]; std::memset(&s_pad, 0, sizeof s_pad); s_pad.len = 24; const auto has = [&](char c) { return std::strchr(p.buttons, c) != nullptr; };
+    s_pad.BTN_CROSS = has('X'); s_pad.BTN_CIRCLE = has('O'); s_pad.BTN_SQUARE = has('S'); s_pad.BTN_TRIANGLE = has('T'); s_pad.BTN_L1 = has('L'); s_pad.BTN_R1 = has('R');
+    s_pad.BTN_START = has('+'); s_pad.BTN_SELECT = has('-'); s_pad.BTN_UP = has('u'); s_pad.BTN_DOWN = has('d'); s_pad.BTN_LEFT = has('l'); s_pad.BTN_RIGHT = has('r');
+    s_pad.ANA_L_H = unsigned(128 + p.lx * 127 / 100); s_pad.ANA_L_V = unsigned(127 - p.ly * 127 / 100); s_pad.ANA_R_H = s_pad.ANA_R_V = 128;
+    if (p.px != 999) { s.x = p.px / 100.0f; s.y = p.py / 100.0f; }
+    if (++s_stepDone >= p.fields) { s_step++; s_stepDone = 0; if (s_step == s_stepCount) ps3_log("[pad] played\n"); }
+    return true;
+}
 }
 // Once for every refresh
 void input_field() {
@@ -85,6 +111,7 @@ void input_field() {
     static padInfo info; static padData now; if (ioPadGetInfo(&info)) return;
     s_taken = info.info & 1; int n = -1; for (int i = 0; i < 7; i++) if (info.status[i] & 1) { n = i; break; }
     if ((n >= 0) != s_here) { s_here = n >= 0; std::memset(&s_pad, 0, sizeof s_pad); ps3_log("[pad] controller %s\n", s_here ? "here" : "gone"); }
+    if (played()) { s_taken = false; return; }
     if (n < 0) return;
     if (ioPadGetData(n, &now) == 0 && now.len > 0) s_pad = now;
     if (s_taken) std::memset(&s_pad, 0, sizeof s_pad);
