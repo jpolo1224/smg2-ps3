@@ -49,9 +49,10 @@ void lowMemory() {
     for (auto& e : list) at(e[0]) = e[1];
     // Before a game begins, a Wii's menu sets the processor's clock to the time since 2000. Here the game's code adds this to the
     // upper half it reads (tools/lift): differences and the lower half stay as they are, and the date is right to half a minute.
-    const int64_t since = int64_t(time(nullptr)) - 946684800, behind = since > 0 ? since * int64_t(TICKS) - int64_t(ticks()) : 0;
+    int zone = 0, summer = 0; lv2syscall2(144, uint32_t(uintptr_t(&zone)), uint32_t(uintptr_t(&summer)));  // sys_time_get_timezone, in minutes
+    const int64_t since = int64_t(time(nullptr)) - 946684800 + 60 * (zone + summer), behind = since > 0 ? since * int64_t(TICKS) - int64_t(ticks()) : 0;
     at(DATE) = behind > 0 ? uint32_t((behind + 0x80000000ll) >> 32) : 0;
-    ps3_log("[ps3] %lld seconds since 2000, clock %u ahead\n", (long long)since, unsigned(at(DATE)));
+    ps3_log("[ps3] %lld seconds since 2000 (zone %d + %d minutes), clock %u ahead\n", (long long)since, zone, summer, unsigned(at(DATE)));
 }
 void* watch(void*) {
     for (unsigned s = 1;; s++) { sleep(1); if (s == 3 || s == 8 || s == 20 || s == 40 || s % 60 == 0) kernel_status(); }

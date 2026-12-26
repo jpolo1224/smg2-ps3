@@ -7,11 +7,13 @@ import struct, subprocess, sys, bisect
 from collections import defaultdict, OrderedDict
 ring, elf, od = sys.argv[1:4]; N = int(sys.argv[4]) if len(sys.argv) > 4 else 40; KB = int(sys.argv[5]) if len(sys.argv) > 5 else 512; only = sys.argv[6] if len(sys.argv) > 6 else None
 d = open(ring, 'rb').read(); at = struct.unpack_from('>I', d)[0]; d = d[4:]; d = d[at:] + d[:at]
-nm = od.replace('objdump', 'nm'); syms = []
+nm = od.replace('objdump', 'nm'); syms = []; E = open(elf, 'rb').read()
+sh, = struct.unpack_from('>Q', E, 40); size, count, names = struct.unpack_from('>3H', E, 58); S = [struct.unpack_from('>IIQQQQIIQQ', E, sh + i * size) for i in range(count)]; nt = S[names][4]
+opd = next(s for s in S if E[nt + s[0]:].split(b'\0', 1)[0] == b'.opd')
 for l in subprocess.run([nm, '-C', elf], stdout=subprocess.PIPE).stdout.decode('utf-8', 'replace').splitlines():
-    f = l.split(None, 2)
-    if len(f) == 3 and f[1] in 'tTwW' and not f[2].startswith('.L'): syms.append((int(f[0], 16), f[2].lstrip('.')))
-syms.sort(); addr = [s[0] for s in syms]; name = lambda pc: syms[bisect.bisect_right(addr, pc) - 1][1].split('(')[0] or '(anonymous)'
+    f = l.split(None, 2)   # a function's name stands for its entry in .opd, which has the address of its code
+    if len(f) == 3 and opd[3] <= int(f[0], 16) < opd[3] + opd[5]: syms.append((struct.unpack_from('>Q', E, opd[4] + int(f[0], 16) - opd[3])[0], f[2]))
+syms.sort(); addr = [s[0] for s in syms]; name = lambda pc: syms[bisect.bisect_right(addr, pc) - 1][1].replace('(anonymous namespace)::', '').split('(')[0]
 def data_names():
     v = []
     for l in subprocess.run([nm, '-C', '-S', elf], stdout=subprocess.PIPE).stdout.decode('utf-8', 'replace').splitlines():
@@ -32,13 +34,13 @@ class Cache:
             if len(q) >= s.w: q.popitem(last=False)
             q[line] = 1
         return False
-l1, l2 = Cache(32 << 10, 4), Cache(KB << 10, 8); e = [x for x in struct.iter_unpack('>4I', d)]
+l1, l2 = Cache(32 << 10, 4), Cache(KB << 10, 8); e = [(a, p & 0xFFFFFF, p >> 24) if a != 0xFFFFFFFF else (a, 0, 0) for a, p in struct.iter_unpack('>2I', d)]
 marks = [i for i, x in enumerate(e) if x[0] == 0xFFFFFFFF]
 print(len(e), 'entries,', len(marks), 'pictures begin')
 if len(marks) < 2: sys.exit('no whole picture in the ring')
 warm = marks[len(marks) // 2] if len(marks) > 2 else marks[0]; end = marks[-1]; pics = sum(warm <= m < end for m in marks)
 second, memory, place, stores = defaultdict(int), defaultdict(int), defaultdict(int), defaultdict(int); threads = defaultdict(int)
-for i, (a, pc, th, _) in enumerate(e[:end]):
+for i, (a, pc, th) in enumerate(e[:end]):
     if a == 0xFFFFFFFF or not pc: continue
     st = pc & 1; line = a >> 7; count = i >= warm
     if st:
