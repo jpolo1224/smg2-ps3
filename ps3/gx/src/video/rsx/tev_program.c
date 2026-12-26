@@ -187,6 +187,44 @@ static FPSrc alpha_arg(unsigned arg, const TevStageSrc *src)
     }
 }
 
+/* Inputs a, b and c of a combiner are the low 8 bits of a register, without a
+ * sign; only d keeps all 11 bits. A game may so set a register to -12 and mean
+ * 244 (Galaxy 2 tints its scenery that way: taken as -12 the pine trees are
+ * black). Done here for the values the game loaded and no stage has replaced.
+ * `held`: bit r colour, bit 4 + r alpha of register r (prev, c0, c1, c2). */
+static float low_byte(float v)
+{
+    int n = (int)(v * 255.0f + (v < 0.0f ? -0.5f : 0.5f));
+    return (float)(n & 255) / 255.0f;
+}
+
+static FPSrc loaded_arg(FPSrc as_is, const float v[4], int alpha)
+{
+    float r = low_byte(v[0]), g = low_byte(v[1]), b = low_byte(v[2]), a = low_byte(v[3]);
+    if (alpha)
+        return v[3] >= 0.0f && v[3] <= 1.0f ? as_is : fp_imm(a, a, a, a);
+    if (v[0] >= 0.0f && v[0] <= 1.0f && v[1] >= 0.0f && v[1] <= 1.0f && v[2] >= 0.0f && v[2] <= 1.0f)
+        return as_is;
+    return fp_imm(r, g, b, a);
+}
+
+static FPSrc color_arg8(unsigned arg, const TevStageSrc *src, const BPState *bp, unsigned held)
+{
+    FPSrc s = color_arg(arg, src);
+    if (arg <= TEV_CC_C2_A) {   /* prev, prev a, c0, c0 a, ... */
+        unsigned r = arg >> 1, alpha = arg & 1u;
+        if (held >> (r + (alpha ? 4u : 0u)) & 1u)
+            return loaded_arg(s, bp->tev_reg[r], (int)alpha);
+    }
+    return s;
+}
+
+static FPSrc alpha_arg8(unsigned arg, const TevStageSrc *src, const BPState *bp, unsigned held)
+{
+    FPSrc s = alpha_arg(arg, src);
+    return arg <= TEV_AC_C2 && (held >> (4u + arg) & 1u) ? loaded_arg(s, bp->tev_reg[arg], 1) : s;
+}
+
 static unsigned dest_reg(unsigned dest)
 {
     switch (dest) {
@@ -1053,6 +1091,7 @@ int tev_generate(const BPState *bp, FPEmitter *e, TevProgramInfo *info)
     u32 before_words = e->used;
     unsigned instructions = 0;
     int konst_on = (g_gx_state_mask & GX_STATE_KONST) != 0;
+    unsigned held = 0xFFu;      /* registers still as the game loaded them */
     TevIndPlan plan;
 
     if (info)
@@ -1209,9 +1248,9 @@ int tev_generate(const BPState *bp, FPEmitter *e, TevProgramInfo *info)
 
         /* Colour: .xyz only, so the alpha combiner's result is not disturbed. */
         emit_combiner(e, dest_reg(BITS(cc, TEV_CC_DEST_SHIFT, 2)), FP_MASK_XYZ,
-                      color_arg(BITS(cc, TEV_CC_A_SHIFT, TEV_CC_ARG_BITS), &src),
-                      color_arg(BITS(cc, TEV_CC_B_SHIFT, TEV_CC_ARG_BITS), &src),
-                      color_arg(BITS(cc, TEV_CC_C_SHIFT, TEV_CC_ARG_BITS), &src),
+                      color_arg8(BITS(cc, TEV_CC_A_SHIFT, TEV_CC_ARG_BITS), &src, bp, held),
+                      color_arg8(BITS(cc, TEV_CC_B_SHIFT, TEV_CC_ARG_BITS), &src, bp, held),
+                      color_arg8(BITS(cc, TEV_CC_C_SHIFT, TEV_CC_ARG_BITS), &src, bp, held),
                       color_arg(BITS(cc, TEV_CC_D_SHIFT, TEV_CC_ARG_BITS), &src),
                       BITS(cc, TEV_CC_BIAS_SHIFT, 2),
                       BITS(cc, TEV_CC_SCALE_SHIFT, 2),
@@ -1220,15 +1259,16 @@ int tev_generate(const BPState *bp, FPEmitter *e, TevProgramInfo *info)
 
         /* Alpha: .w only, and its own independent operand encoding. */
         emit_combiner(e, dest_reg(BITS(ac, TEV_AC_DEST_SHIFT, 2)), FP_MASK_W,
-                      alpha_arg(BITS(ac, TEV_AC_A_SHIFT, TEV_AC_ARG_BITS), &src),
-                      alpha_arg(BITS(ac, TEV_AC_B_SHIFT, TEV_AC_ARG_BITS), &src),
-                      alpha_arg(BITS(ac, TEV_AC_C_SHIFT, TEV_AC_ARG_BITS), &src),
+                      alpha_arg8(BITS(ac, TEV_AC_A_SHIFT, TEV_AC_ARG_BITS), &src, bp, held),
+                      alpha_arg8(BITS(ac, TEV_AC_B_SHIFT, TEV_AC_ARG_BITS), &src, bp, held),
+                      alpha_arg8(BITS(ac, TEV_AC_C_SHIFT, TEV_AC_ARG_BITS), &src, bp, held),
                       alpha_arg(BITS(ac, TEV_AC_D_SHIFT, TEV_AC_ARG_BITS), &src),
                       BITS(ac, TEV_AC_BIAS_SHIFT, 2),
                       BITS(ac, TEV_AC_SCALE_SHIFT, 2),
                       (int)BITS(ac, TEV_AC_SUB_SHIFT, 1),
                       (int)BITS(ac, TEV_AC_CLAMP_SHIFT, 1));
 
+        held &= ~(1u << BITS(cc, TEV_CC_DEST_SHIFT, 2) | 16u << BITS(ac, TEV_AC_DEST_SHIFT, 2));
         (void)words_before;
         if (e->overflow)
             break;
