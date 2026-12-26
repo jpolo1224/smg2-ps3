@@ -291,7 +291,6 @@ void lost(const uint8_t* start, const uint8_t* p, const uint8_t* end, bool list)
 const uint32_t* s_bpNow = nullptr; uint64_t s_bpAll, s_bpSame;
 struct Acts { bool at[256] = {}; constexpr Acts() { for (int i : {0x45, 0x47, 0x48, 0x52, 0x64, 0x65, 0x66, 0x67, 0x68, 0xFE}) at[i] = true; } };
 constexpr Acts s_acts;
-inline bool sameBp(uint32_t w) { return s_bpNow[w >> 24] == (w & 0xFFFFFF) && s_bpNow[0xFE] == 0xFFFFFF && !s_acts.at[w >> 24]; }
 
 // A mask and the write it is for, together: whether nothing is different afterwards
 inline bool sameMasked(uint32_t mask, uint32_t w) {
@@ -382,16 +381,23 @@ size_t parse(const uint8_t* const start, size_t n, bool list) {
                 parse(reinterpret_cast<const uint8_t*>(uintptr_t(a)), size, true);
                 continue;
             }
-            case 0x61: if (have < 5) goto out;
-                if (s_bpNow && !SEES) {
+            case 0x61: for (;;) {   // registers come in long rows, and most of them hold the value already: those are passed over in one go
+                if (end - p < 5) goto out;
+                if (const uint32_t* const now = s_bpNow; now && !SEES && now[0xFE] == 0xFFFFFF) {
                     const uint8_t* const from = p;
-                    while (end - p >= 5 && *p == 0x61 && sameBp(rd<uint32_t>(p + 1))) p += 5;
-                    while (end - p >= 10 && p[0] == 0x61 && p[1] == 0xFE && p[5] == 0x61 && sameMasked(rd<uint32_t>(p + 1), rd<uint32_t>(p + 6))) p += 10;
-                    s_bpSame += unsigned(p - from) / 5;
-                    if (p != from) continue;
+                    while (end - p >= 5 && *p == 0x61) {
+                        const uint32_t w = rd<uint32_t>(p + 1), r = w >> 24;
+                        if (r == 0xFE) { if (end - p < 10 || p[5] != 0x61 || !sameMasked(w, rd<uint32_t>(p + 6))) break; p += 10; continue; }
+                        if ((now[r] ^ w) & 0xFFFFFF || s_acts.at[r]) break;
+                        p += 5;
+                    }
+                    if (p != from) { s_bpSame += unsigned(p - from) / 5; if (end - p < 5 || *p != 0x61) break; }
                     s_bpAll++;
                 }
- saw(p, op, p[1], 1, rd<uint32_t>(p + 1)); loadBp(rd<uint32_t>(p + 1)); p += 5; continue;
+                saw(p, op, p[1], 1, rd<uint32_t>(p + 1)); loadBp(rd<uint32_t>(p + 1)); p += 5;
+                if (p >= end || *p != 0x61) break;
+            }
+            continue;
             default:
                 lost(start, p, end, list);
                 if (s_unknown++ < 8) ps3_log("[gx] unknown command %02x %s, after %llu drawn\n", op, list ? "in a display list" : "in the stream", (unsigned long long)s_draws);

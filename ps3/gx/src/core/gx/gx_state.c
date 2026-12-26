@@ -196,11 +196,25 @@ void gx_state_load_xf(GXState *g, u16 addr, const void *from, unsigned count)
         return;                         /* a load has sixteen at most */
     if ((u32)addr + count <= XF_MEM_SIZE) {     /* the same again? Before anything is copied */
         const u32 *const have = g->xf.mem + addr;
-        u32 other = 0;
-        for (unsigned k = 0; k < count; k++)
-            other |= have[k] ^ dol_be32((const u8 *)from + k * 4u);
-        if (!other)
+        const int post = addr >= XF_POSTMATRIX_BASE && (u32)addr + count <= XF_POSTMATRIX_BASE + XF_POSTMATRIX_SIZE;
+        unsigned k = 0;
+        while (k < count && have[k] == dol_be32((const u8 *)from + k * 4u))
+            k++;
+        if (k == count)
             return;
+        if (post || (u32)addr + count <= XF_POSMATRIX_SIZE) {
+            /* matrices for textures: only the picture's places hang on them, and each kind has a counter */
+            const u32 at = addr & 0xFFu, rows = (u32)addr + k;
+            const u64 dirty = (2ull << ((at + count - 1u) >> 2)) - (1ull << (at >> 2));
+            u32 *const to = g->xf.mem + addr;
+            g_xf_generation++;
+            if (post || (u32)addr + count > 120u) { g_xf_rest_generation++; g_xf_rest_last = rows; }
+            if (post) { g_xf_post_generation++; g->xf.mirror_dirty_post |= dirty; }
+            else g->xf.mirror_dirty_pos |= dirty;
+            for (; k < count; k++)
+                to[k] = dol_be32((const u8 *)from + k * 4u);
+            return;
+        }
     }
     for (unsigned k = 0; k < count; k++)
         values[k] = dol_be32((const u8 *)from + k * 4u);
@@ -223,6 +237,8 @@ void gx_state_load_xf(GXState *g, u16 addr, const void *from, unsigned count)
 
     for (i = 0; i < count; i++) {
         u16 a = (u16)(addr + i);
+        if (a < XF_MEM_SIZE && g->xf.mem[a] == values[i])
+            continue;                   /* nothing hangs on a word that stays */
         if (a >= XF_MEM_SIZE) {
             /* Beyond what we model. Reported once rather than per write,
              * because a title that does this does it every frame. */
