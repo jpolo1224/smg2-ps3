@@ -5241,6 +5241,10 @@ static void run_singly(void *ctx, const GXState *g, unsigned vat, u32 cmd_addr,
 #define KEPT_PROBES 8u
 #define KEPT_RANGES (SPU_VTX_MAX_ATTRS + 1u)
 #define KEPT_VERTS_A_PICTURE 16384u
+/* The first picture of a level shows everything at once, none of it kept yet. All of that at once is more than the
+ * passing room holds for the pictures under way, and the main processor read the rest corner by corner: 40 to 100 ms
+ * and more. So once a picture has taken this much, what is new goes where it will stay at once. */
+#define KEPT_CROWDED (1536u << 10)
 typedef struct {
     u32 cmd, bytes, sig;        /* cmd 0: free */
     u32 used, made, retry, seq;
@@ -5395,6 +5399,7 @@ static void run_issue(void *ctx, const GXState *g, unsigned vat, u32 cmd_addr,
     extern u8 *spu_vtx_reserve(u32 cnt, u32 *io_off);
     extern u8 *spu_vtx_reserve_idx(u32 count, u32 *io_off);
     extern int spu_vtx_submit(const SpuVtxJob *j);
+    extern u32 spu_vtx_passing(void);
     extern uint64_t spu_vtx_skin_store(const void *src, unsigned bytes, u32 gen);
     extern int vtx_build_spu_run_job(const GXCPRegs *cp, unsigned vat, u32 first_vertex,
                                      u32 cmd_addr, u32 cmd_bytes, unsigned prims,
@@ -5428,7 +5433,8 @@ static void run_issue(void *ctx, const GXState *g, unsigned vat, u32 cmd_addr,
                 goto issue;
             }
         }
-        if (!kept->ready && ((s32)(s_tex_frame - kept->retry) < 0 || s_kept_verts >= KEPT_VERTS_A_PICTURE)) { kept = NULL; why = WHY_WAITS; }
+        if (!kept->ready && ((s32)(s_tex_frame - kept->retry) < 0 || s_kept_verts >= KEPT_VERTS_A_PICTURE) &&
+            (kept->dst || kept->fails || spu_vtx_passing() < KEPT_CROWDED)) { kept = NULL; why = WHY_WAITS; }   /* with a place already, the RSX may be reading it */
     }
     while (run_next(cmd_addr, cmd_bytes, vsize, &pos, &op, &n)) {
         if (nch == 0) { first_op = op; first_pos = pos; }

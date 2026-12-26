@@ -263,6 +263,12 @@ static u8 *arena_alloc(u32 bytes, u32 *io_off_out)
     return s_arena + phys;
 }
 
+/* What this picture has taken of the passing room so far. */
+u32 spu_vtx_passing(void)
+{
+    return s_mark_head ? (u32)(s_vhead - s_marks[(s_mark_head - 1u) % ARENA_MARKS].pos) : (u32)s_vhead;
+}
+
 /* Room for converted shapes that stay as they are from picture to picture
  * (gx_render.c: RunKept). Handed out from the start on; given back all at once. */
 static u8 *s_keep;

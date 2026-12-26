@@ -175,16 +175,19 @@ struct Slow { uint32_t whole, idle, spu, build, builds, drawing, buffer, ring; }
 extern "C" unsigned prof_since(uint32_t* out);
 uint32_t s_slowParts[32];
 uint64_t s_idle; unsigned s_over20, s_over30;
+struct Late { uint32_t picture, whole, idle, buffer, spu, build, shapes, points, corners, textures; } s_late[12]; unsigned s_lates;  // every slow one, not only the slowest
 void pictureDone() {
-    static uint64_t at, idle, spu, build, builds, drawn, buffer, ring;
+    static uint64_t at, idle, spu, build, builds, drawn, buffer, ring, s_pictures, lateDraws, lateVerts;
     uint32_t parts[32] = {}; prof_since(parts);  // all nothing unless the phases are being timed
     const uint64_t t = ticks(), b = g_sg_ticks[0] + g_sg_ticks[1] + g_sg_ticks[2] + g_sg_ticks[3], w = t - at;
     if (at && w < 79800000u * 2ull) {
         if (w > 79800u * 20) s_over20++;
+        if (w > 79800u * 20 && s_lates < 12) s_late[s_lates++] = {uint32_t(s_pictures), uint32_t(w), uint32_t(s_idle - idle), uint32_t(g_flip_wait_ticks - buffer), uint32_t(g_spu_join_ticks - spu), uint32_t(b - build), uint32_t(g_ppu_draws - lateDraws), uint32_t(g_ppu_verts - lateVerts), parts[7], parts[9]};
         if (w > 79800u * 30) s_over30++;
         if (w > s_slow.whole) std::memcpy(s_slowParts, parts, sizeof parts);
         if (w > s_slow.whole) s_slow = {uint32_t(w), uint32_t(s_idle - idle), uint32_t(g_spu_join_ticks - spu), uint32_t(b - build), uint32_t(g_sg_count - builds), uint32_t(s_draws - drawn), uint32_t(g_flip_wait_ticks - buffer), uint32_t(g_ring_wait_ticks - ring)};
     }
+    s_pictures++; lateDraws = g_ppu_draws; lateVerts = g_ppu_verts;
     at = t; idle = s_idle; spu = g_spu_join_ticks; build = b; builds = g_sg_count; drawn = s_draws; buffer = g_flip_wait_ticks; ring = g_ring_wait_ticks;
 }
 uint32_t s_skipBp[8] = {};  // the registers from 0x49 on, for a copy
@@ -441,6 +444,9 @@ void housekeeping() {
     if (s_slowParts[0]) ps3_log("[gx] of it: %.1f reading and waiting, %.1f lists, %.1f state, %.1f drawing begun %.1f + %.1f, %.1f SPU jobs, %.1f corners, %.1f textures, %.1f programs (%.1f written), %.1f commands, %.1f constants, %.1f lights, %.1f waiting for SPUs, %.1f for the refresh, %.1f for the RSX\n",
         ms(s_slowParts[0]), ms(s_slowParts[3]), ms(s_slowParts[4]), ms(s_slowParts[2] + s_slowParts[5]), ms(s_slowParts[2]), ms(s_slowParts[5]), ms(s_slowParts[6]), ms(s_slowParts[7]), ms(s_slowParts[9]), ms(s_slowParts[10]), ms(s_slowParts[1]), ms(s_slowParts[11]), ms(s_slowParts[15]), ms(s_slowParts[16]), ms(s_slowParts[8]), ms(s_slowParts[13]), ms(s_slowParts[14]));
     std::memset(s_slowParts, 0, sizeof s_slowParts);
+    for (unsigned i = 0; i < s_lates; i++) { const Late& l = s_late[i]; ps3_log("[gx] slow picture %u: %.1f ms, %.1f waiting for the game, %.1f for a buffer, %.1f for the SPUs, %.1f making shaders; %u shapes with %u points on the main processor; %.1f corners, %.1f textures\n",
+        unsigned(l.picture), ms(l.whole), ms(l.idle), ms(l.buffer), ms(l.spu), ms(l.build), unsigned(l.shapes), unsigned(l.points), ms(l.corners), ms(l.textures)); }
+    s_lates = 0;
     {   // where an average picture's time goes
         static uint64_t was[7], n0; const uint64_t now[7] = {t, s_idle, g_spu_join_ticks, g_ring_wait_ticks, g_flip_wait_ticks, g_ring_wraps, s_gameJoin}, n = frames - n0;
         if (n0 && n) ps3_log("[gx] an average picture: %.1f ms, %.1f waiting for the game, %.1f for the SPUs (%.1f before the game goes on), %.1f for the RSX to read on, %.1f for a free buffer, %.0f runs of commands\n",
