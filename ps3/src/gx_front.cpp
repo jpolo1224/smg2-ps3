@@ -47,7 +47,7 @@ extern uint32_t g_keep_used;
 void gx_render_texture_cost(char* out, unsigned n);
 extern uint64_t g_sg_count, g_sg_ticks[4];
 extern int g_light_report;
-extern int g_ftrace_arm; extern uint32_t g_ftrace_from, g_draw_skip_min, g_draw_skip_max; int gx_render_dump_copy(unsigned index, void (*say)(const char*, ...));
+extern int g_ftrace_arm; extern uint32_t g_ftrace_from, g_draw_skip_min, g_draw_skip_max, g_draw_info_idx, g_draw_info_minv, g_draw_info_tex; extern int g_draw_info_arm; int gx_render_dump_copy(unsigned index, void (*say)(const char*, ...));
 double rsx_display_hz(void);
 void log_init(void);
 // what the renderer asks of its surroundings
@@ -349,6 +349,8 @@ void housekeeping() {
             // debug/trace.txt may hold the first shape to write down; debug/skip.txt holds the first and last + 1 of the shapes to leave out
             unsigned a = 0, b = 0; if (FILE* f = std::fopen("/dev_hdd0/game/" PS3_ID "/USRDIR/debug/skip.txt", "r")) { if (std::fscanf(f, "%u %u", &a, &b) != 2) a = b = 0; std::fclose(f); }
             g_draw_skip_min = a; g_draw_skip_max = b;
+            // debug/info.txt: the number of a shape to describe in the log, each time it is another one
+            static unsigned told = ~0u; if (FILE* f = std::fopen("/dev_hdd0/game/" PS3_ID "/USRDIR/debug/info.txt", "r")) { if (std::fscanf(f, "%u", &a) == 1 && a != told) { told = a; g_draw_info_minv = g_draw_info_tex = 0; g_draw_info_idx = a; g_draw_info_arm = 1; } std::fclose(f); }
             if (!stat(file, &st)) { a = 0; if (FILE* f = std::fopen(file, "r")) { if (std::fscanf(f, "%u", &a) != 1) a = 0; std::fclose(f); } g_ftrace_from = a; unlink(file); g_ftrace_arm = 1; asks = 2; } }
     }
     if (t - report < 79800000ull * 10) return;

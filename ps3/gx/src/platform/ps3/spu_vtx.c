@@ -15,6 +15,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <malloc.h>
+#include <unistd.h>
 #include <sys/spu.h>
 #include <sys/thread.h>
 #include <rsx/rsx.h>
@@ -29,7 +30,6 @@ const char *mkw_app_dir(void);
 
 #define SPU_ARENA_BYTES (8u * 1024u * 1024u)
 #define RING_BYTES      (SPU_OFF_SLOTS + SPU_VTX_RING * sizeof(SpuVtxJobSlot))
-#define SPIN_LIMIT      20000000u
 
 static u8   *s_ring;              /* raw, 128-aligned; see shared header */
 /* Last observed SPU consumer position. Advisory only: re-read on a near-miss.
@@ -383,12 +383,18 @@ void spu_vtx_init(void)
 
     /* Wait (bounded) for the SPU to prove it reached main() and can DMA. */
     {
-        u32 spins = 0, i;
+        /* In real time: the first start of a new build may have to wait for
+         * other work, and a count of loops gave up on them for the whole
+         * session. Asleep between looks, so that whatever they wait for runs. */
+        u32 i;
+        u64 begun, now;
+        do __asm__ volatile("mftb %0" : "=r"(begun)); while (!(begun & 0xFFFFFFFFu));
         for (i = 0; i < s_nspu; i++) {
-            spins = 0;
             while (*(volatile u32 *)(s_ring + SPU_OFF_HB + i * SPU_LINE)
                    != 0xC0DE0001u) {
-                if (++spins > SPIN_LIMIT) {
+                usleep(500);
+                do __asm__ volatile("mftb %0" : "=r"(now)); while (!(now & 0xFFFFFFFFu));
+                if (now - begun > 79800000ull * 20u) {
                     LOG_WARN(LOG_CORE,
                              "spu_vtx: consumer %u NO HEARTBEAT -- path off", i);
                     return;

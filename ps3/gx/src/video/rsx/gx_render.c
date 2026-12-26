@@ -2532,6 +2532,7 @@ static void ftrace_copy(const BPCopy *cp, const GXState *g, u64 idx)
                   ((u32)(g->bp.blend.alpha_update != 0) << 24);
 }
 
+static u8 *s_spu_dst;     /* where the SPUs put the last single draw */
 static int s_dinfo_vtx;   /* dinfo: log this draw's decoded vertices too */
 u32 g_draw_skip_min, g_draw_skip_max;
 
@@ -4451,6 +4452,7 @@ extern u32 g_draw_info_idx; extern int g_draw_info_arm; extern u32 g_draw_info_m
                     mp += 1;
                 }
             spu_draw_io_off = s_run.io_off;
+            s_spu_dst = NULL;
             spu_draw_active = 1;
             goto decode_done;
         }
@@ -4496,6 +4498,7 @@ extern u32 g_draw_info_idx; extern int g_draw_info_arm; extern u32 g_draw_info_m
                         }
                 }
                 spu_draw_io_off = io_off;
+                s_spu_dst = dst;
                 spu_draw_active = 1;
                 goto decode_done;
             }
@@ -4516,7 +4519,14 @@ decode_done:
 #endif
     if (s_dinfo_vtx) {   /* dinfo: what the draw path itself wrote, as the RSX will read it */
         s_dinfo_vtx = 0;
-        if (!spu_draw_active) {
+#ifdef __PS3__
+        if (spu_draw_active && s_spu_dst) {
+            extern void spu_vtx_join(void);
+            spu_vtx_join();
+            out = (RenderVertex *)s_spu_dst;
+        }
+#endif
+        if (!spu_draw_active || (void *)out == (void *)s_spu_dst) {
             unsigned v8;
             for (v8 = 0; v8 < 4u && v8 < vertex_count; v8++)
                 LOG_INFO(LOG_CORE, "DOUT%u pos={%g %g %g} col=%02x%02x%02x%02x nrm={%g %g %g} tc0={%g %g}", v8,
@@ -4524,7 +4534,7 @@ decode_done:
                          out[v8].col[0], out[v8].col[1], out[v8].col[2], out[v8].col[3],
                          out[v8].nrm[0], out[v8].nrm[1], out[v8].nrm[2], out[v8].tex[0][0], out[v8].tex[0][1]);
         } else
-            LOG_INFO(LOG_CORE, "DOUT: decoded on the SPU");
+            LOG_INFO(LOG_CORE, "DOUT: decoded on the SPU, in a run");
     }
     if (!spu_draw_active)
         s_arena_used += vertex_count;
