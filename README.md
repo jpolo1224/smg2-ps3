@@ -24,13 +24,6 @@ Play a level or two, then [open an issue](https://github.com/jpolo1224/smg2-ps3/
 - **A check of your game files.** A damaged file is named, so it can't leave you stuck on a loading screen.
 - **English, French and Spanish.** The game follows your console's language, or you can choose one.
 
-## Not in yet
-
-- The second player.
-- Sounds from the Wii Remote's speaker.
-- Tilting the controller itself. Use the left stick instead.
-- Only a few galaxies have been tested so far, and nobody has played the game from start to finish. Back up your save if you care about it.
-
 ## What you need
 
 - A PlayStation 3 that can run homebrew, or [ARMSX3](https://github.com/ARMSX2/ARMSX3) on Android.
