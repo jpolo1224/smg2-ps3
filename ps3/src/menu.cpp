@@ -35,6 +35,15 @@ const Setting SETTINGS[S_COUNT] = {
     {"l1", "L1", 0, 5, 1, ACT_Z, ACTS}, {"r1", "R1", 0, 5, 1, ACT_B, ACTS}, {"l2", "L2", 0, 5, 1, ACT_Z, ACTS}, {"r2", "R2", 0, 5, 1, ACT_B, ACTS},
     {"pointer_speed", "Pointer speed", 40, 200, 10, 100, nullptr}, {"pointer_turned", "Pointer up and down swapped", 0, 1, 1, 0, OFF_ON}, {"dead_zone", "Stick dead zone", 5, 50, 1, 18, nullptr},
     {"vibration", "Vibration", 0, 1, 1, 1, OFF_ON}, {"vibration_strength", "Vibration strength", 10, 100, 10, 100, nullptr}};
+// Without A nobody gets past the title: what the game cannot be played without always stays on a button
+const int NEEDED[] = {ACT_A, ACT_B, ACT_Z, ACT_SHAKE};
+int holders(int act) { int n = 0; for (int i = S_CROSS; i <= S_R2; i++) n += set[i] == act; return n; }
+bool needed(int act) { for (int a : NEEDED) if (a == act) return true; return false; }
+void giveOn(int id, int act) {  // button id lost act: if no other has it, the one with id's new action takes it, or one that can be spared
+    if (!needed(act) || holders(act)) return;
+    for (int i = S_CROSS; i <= S_R2; i++) if (i != id && set[i] == set[id]) { set[i] = act; return; }
+    for (int i = S_CROSS; i <= S_R2; i++) if (i != id && (!needed(set[i]) || holders(set[i]) > 1)) { set[i] = act; return; }
+}
 void standard(int i) { set[i] = SETTINGS[i].standard; }
 void apply() { const float v = set[S_VOLUME] / 100.0f; ps3_sound_volume(v * v); }
 void save() {
@@ -51,6 +60,7 @@ void settings_load() {
         while (fgets(line, sizeof line, f)) if (sscanf(line, "%63s %d", key, &v) == 2) for (int i = 0; i < S_COUNT; i++) if (!strcmp(key, SETTINGS[i].key) && v >= SETTINGS[i].low && v <= SETTINGS[i].high) set[i] = v;
         fclose(f);
     }
+    for (int a : NEEDED) if (!holders(a)) { ps3_log("[menu] action %d was on no button: the buttons are reset\n", a); for (int i = S_CROSS; i <= S_R2; i++) standard(i); break; }
     apply();
 }
 int settings_language() {
@@ -175,7 +185,7 @@ enum { DO_BACK = 100, DO_STANDARD };
 struct Tab { const char* name; short rows[12]; const char* note; };
 const Tab TABS[] = {
     {"Game", {S_LANGUAGE, S_VOLUME, S_RUMBLE, S_RUMBLE_SIZE, DO_STANDARD, DO_BACK, -1}, "A new language starts the next time you open the game."},
-    {"Buttons", {S_CROSS, S_CIRCLE, S_SQUARE, S_TRIANGLE, S_L1, S_R1, S_L2, S_R2, DO_STANDARD, DO_BACK, -1}, nullptr},
+    {"Buttons", {S_CROSS, S_CIRCLE, S_SQUARE, S_TRIANGLE, S_L1, S_R1, S_L2, S_R2, DO_STANDARD, DO_BACK, -1}, "Jump, Star Bits, crouch and spin always stay on a button."},
     {"Sticks", {S_POINTER, S_POINTER_TURNED, S_DEAD, DO_STANDARD, DO_BACK, -1}, "The right stick moves the pointer. Pressing it in puts the pointer back in the middle."}};
 constexpr int TAB_COUNT = sizeof TABS / sizeof *TABS;
 int s_tab, s_row;
@@ -211,8 +221,8 @@ void paint() {
             round(740 + 240 * part - 11, my - 11, 22, 22, 11, BLUE, BLUE); round(740 + 240 * part - 8, my - 8, 16, 16, 8, WHITE, 0xD8E8FFFFu);
         }
     }
-    if (TABS[s_tab].note) text(196, y + 14, 23, TABS[s_tab].note, 0xE8FFFFFFu);
-    const char* const keys = "Cross: choose    Circle: back    Left / Right: change"; text(640 - wide(keys, 22) / 2, 610, 22, keys, WHITE);
+    if (TABS[s_tab].note) text(196, y + 6, 23, TABS[s_tab].note, 0xE8FFFFFFu);
+    const char* const keys = "Cross: choose    Circle: back    Left / Right: change"; text(640 - wide(keys, 22) / 2, 618, 22, keys, WHITE);
     s_newest.store(k, std::memory_order_release);
 }
 }
@@ -228,7 +238,8 @@ void menu_input(unsigned held) {
     if (id < S_COUNT) {
         const Setting& q = SETTINGS[id]; int v = set[id];
         if (hit & M_RIGHT || (hit & M_OK && q.names)) v += q.step; else if (hit & M_LEFT) v -= q.step;
-        set[id] = v < q.low ? q.names ? q.high : q.low : v > q.high ? q.names ? q.low : q.high : v;
+        const int before = set[id]; set[id] = v < q.low ? q.names ? q.high : q.low : v > q.high ? q.names ? q.low : q.high : v;
+        if (id >= S_CROSS && id <= S_R2 && set[id] != before) giveOn(id, before);
     } else if (hit & M_OK) { if (id == DO_BACK) close(); else for (int i = 0; TABS[s_tab].rows[i] >= 0; i++) if (TABS[s_tab].rows[i] < S_COUNT) standard(TABS[s_tab].rows[i]); }
     if (hit & M_BACK) close();
     if (hit) apply();
