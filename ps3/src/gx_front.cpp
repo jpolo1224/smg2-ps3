@@ -50,7 +50,7 @@ void gx_render_left(char* to, unsigned size);
 const char* mkw_renderer_profile(); void mkw_prof_parse_begin(); void mkw_prof_parse_end();
 void gx_render_why(char* to, unsigned size, double pictures);
 void vram_state(uint32_t out[4]);
-extern uint64_t g_sg_count, g_sg_ticks[4], g_fp_recolored;
+extern uint64_t g_sg_count, g_sg_ticks[4], g_fp_recolored, g_small_joined, g_small_begun, g_small_cut[6];
 extern int g_light_report;
 extern "C" void (*g_fp_say)(const char*, ...); extern int g_ftrace_arm; extern uint32_t g_ftrace_from, g_draw_skip_min, g_draw_skip_max, g_draw_info_idx, g_draw_info_minv, g_draw_info_tex; extern int g_draw_info_arm; int gx_render_dump_copy(unsigned index, void (*say)(const char*, ...));
 double rsx_display_hz(void);
@@ -404,6 +404,8 @@ void housekeeping() {
         // debug/phases.txt: where the drawing thread's time goes (measuring costs some itself)
         { static int phases = -1; if (phases < 0) { FILE* f = std::fopen(PS3_USRDIR "/debug/phases.txt", "r"); phases = f != nullptr; if (f) std::fclose(f); }
           if (phases) { char line[1100]; snprintf(line, sizeof line, "%s", mkw_renderer_profile()); for (char* p = std::strtok(line, "\n"); p; p = std::strtok(nullptr, "\n")) ps3_log("[phase] %s\n", p); } }
+        { static uint64_t w[8]; const uint64_t v[8] = {g_small_begun, g_small_joined, g_small_cut[0], g_small_cut[1], g_small_cut[2], g_small_cut[3], g_small_cut[4], 0}; double d[8]; for (unsigned i = 0; i < 8; i++) { d[i] = n ? double(v[i] - w[i]) / double(n) : 0.0; w[i] = v[i]; }
+          ps3_log("[gx] small shapes a picture: %.0f begin a draw, %.0f join it; what follows does not join for its colours or textures %.0f, matrices %.0f, format %.0f, size %.0f, else %.0f\n", d[0], d[1], d[2], d[3], d[4], d[5], d[6]); }
         { static uint64_t built, again; ps3_log("[gx] programs made: %llu, of them %llu the same as an earlier one in other colours\n", (unsigned long long)(g_sg_count - built), (unsigned long long)(g_fp_recolored - again)); built = g_sg_count; again = g_fp_recolored; }
         if (n0 && n) { char why[500]; gx_render_why(why, sizeof why, double(n)); ps3_log("[gx] converted a picture: %s\n", why); }
         if (n0 && n) ps3_log("[gx] shapes a picture: %.0f drawn as they were, %.0f converted jobs; in ten seconds %llu newly kept, %llu had changed; %u KB kept, begun again %llu times\n",

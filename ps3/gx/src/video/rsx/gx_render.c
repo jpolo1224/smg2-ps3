@@ -3854,6 +3854,8 @@ u64 g_batch_draws, g_batch_joined;
 static struct {
     int open;
     int spu;                    /* vertices in the SPU arena (main memory)  */
+    int small;                  /* and put in their place here (small_put)  */
+    u32 xf_rest;                /* XF but for the matrices that place it    */
     GXPrimitive prim;           /* the first primitive, while it is alone   */
     u16 first_n;                /* its vertex count                         */
     u32 nidx;                   /* indices so far; 0 = still one plain draw */
@@ -3951,6 +3953,116 @@ static u16 *batch_indices(GXPrimitive p, u32 first, u32 n, u16 *o)
 
 static u32 rsx_primitive(GXPrimitive p);
 
+/* ---- Small shapes, each in a place of its own ----------------------------
+ *
+ * Star bits, sparkles, dust and the panes of a menu are four corners each
+ * behind a position matrix of their own. As a job for an SPU and a draw for
+ * the RSX, with its constants, one costs the PPE as much as a whole tree, and
+ * Galaxy 2 has 400 to 600 in every picture. Their corners are cheaper to
+ * place right here, eight or so vector operations each, and then all that
+ * follow each other with the same material are one draw. */
+#define SMALL_CORNERS 12u
+typedef struct { u8 kind, mode, fmt, two; u16 off, stride; const u8 *base; vector float scale; } SmallAttr;
+static struct { int valid, ok; u32 cp_gen; unsigned vat, n; SmallAttr a[SPU_VTX_MAX_ATTRS]; } s_small;
+u64 g_small_joined, g_small_begun, g_small_cut[6];
+
+static int small_format(const GXState *g, unsigned vat, u32 addr, u32 vsize)
+{
+    extern u32 g_cp_generation;
+    SpuVtxJob job;
+    unsigned i, off = 0;
+    if (s_small.valid && s_small.cp_gen == g_cp_generation && s_small.vat == vat)
+        return s_small.ok;
+    s_small.valid = 1; s_small.ok = 0; s_small.cp_gen = g_cp_generation; s_small.vat = vat; s_small.n = 0;
+    if ((g->parser.cp.vcd_lo & 0x1FFu) || vtx_build_spu_job(&g->parser.cp, vat, addr, 1, 0, &job) != 0)
+        return 0;
+    for (i = 0; i < job.nattrs && i < SPU_VTX_MAX_ATTRS; i++) {
+        const SpuVtxAttr *t = &job.attr[i];
+        SmallAttr *s = &s_small.a[s_small.n];
+        unsigned bytes;
+        union { f32 f[4]; vector float v; } k;
+        if (t->kind == SVA_END) break;
+        s->kind = t->kind; s->mode = t->mode; s->fmt = t->fmt; s->off = (u16)off; s->stride = t->stride;
+        s->two = t->count < 3u; s->base = (const u8 *)(uintptr_t)t->array_ea;
+        if (t->mode != SVM_DIRECT && !(job.flags & SPU_JOB_SCAN)) return 0;
+        if (t->kind == SVA_COL0 || t->kind == SVA_COL1) {
+            bytes = t->fmt == SVC_RGB565 || t->fmt == SVC_RGBA4 ? 2u : t->fmt == SVC_RGB8 || t->fmt == SVC_RGBA6 ? 3u : 4u;
+            if (t->kind == SVA_COL0 && t->fmt != SVC_RGBA8 && t->fmt != SVC_RGB8 && t->fmt != SVC_RGBX8) return 0;
+        } else {
+            f32 v = 1.0f / (f32)(1u << (t->frac & 31u));
+            bytes = t->count * (t->fmt <= SVF_S8 ? 1u : t->fmt <= SVF_S16 ? 2u : 4u);
+            if (t->fmt == SVF_S16) v /= 65536.0f;
+            if (t->fmt == SVF_S8) v /= 16777216.0f;
+            /* two of them, or one: the others are 0 */
+            k.f[0] = v; k.f[1] = t->count > 1u ? v : 0.0f; k.f[2] = t->count > 2u ? v : 0.0f; k.f[3] = 0.0f;
+            if (t->fmt == SVF_F32) { k.f[0] = 1.0f; k.f[1] = t->count > 1u ? 1.0f : 0.0f; k.f[2] = t->count > 2u ? 1.0f : 0.0f; }
+            s->scale = k.v;
+        }
+        off += t->mode == SVM_DIRECT ? bytes : t->mode == SVM_IDX8 ? 1u : 2u;
+        if (t->kind == SVA_COL1 || t->kind == SVA_NRM || t->kind > SVA_TEX0 + 3) continue;   /* stepped over */
+        s_small.n++;
+    }
+    s_small.ok = off == vsize && s_small.n != 0 && s_small.a[0].kind == SVA_POS;
+    return s_small.ok;
+}
+
+/* Puts n corners where position matrix pn has them. */
+static int small_put(const GXState *g, u32 addr, u32 n, u32 vsize, RenderVertex *out)
+{
+    static const vector unsigned char pick[5] = {
+        {16,16,16,0, 16,16,16,1, 16,16,16,2, 16,16,16,16},      /* u8  */
+        {0,16,16,16, 1,16,16,16, 2,16,16,16, 16,16,16,16},      /* s8  */
+        {16,16,0,1, 16,16,2,3, 16,16,4,5, 16,16,16,16},         /* u16 */
+        {0,1,16,16, 2,3,16,16, 4,5,16,16, 16,16,16,16},         /* s16 */
+        {0,1,2,3, 4,5,6,7, 8,9,10,11, 16,16,16,16} };
+    static const vector unsigned char rgba = {16,16,16,16, 16,16,16,16, 16,16,16,16, 0,1,2,3}, pair = {0,1,2,3,4,5,6,7, 16,17,18,19,20,21,22,23};
+    const vector float zero = (vector float){0.0f, 0.0f, 0.0f, 0.0f};
+    const vector unsigned int last = (vector unsigned int){0u, 0u, 0u, ~0u}, solid = (vector unsigned int){0u, 0u, 0u, 0xFFu};
+    const u32 *raw = &g->xf.mem[(g->xf.mem[0x1018] & 0x3Fu) * 4u];
+    const vector float r0 = vld_u(raw), r1 = vld_u(raw + 4), r2 = vld_u(raw + 8);
+    const vector float a0 = vec_mergeh(r0, r2), a1 = vec_mergeh(r1, zero), b0 = vec_mergel(r0, r2), b1 = vec_mergel(r1, zero);
+    const vector float c0 = vec_mergeh(a0, a1), c1 = vec_mergel(a0, a1), c2 = vec_mergeh(b0, b1), c3 = vec_mergel(b0, b1);
+    const u8 *p = (const u8 *)mem_ptr(addr);
+    u32 i, k;
+    if (!p) return 0;
+    for (i = 0; i < n; i++, p += vsize) {
+        vector float at = zero, tex[4] = { zero, zero, zero, zero };
+        vector unsigned int col = (vector unsigned int){0u, 0u, 0u, ~0u};
+        for (k = 0; k < s_small.n; k++) {
+            const SmallAttr *s = &s_small.a[k];
+            const u8 *from = p + s->off;
+            vector unsigned char q;
+            if (s->mode != SVM_DIRECT) from = s->base + (s->mode == SVM_IDX8 ? (u32)from[0] : (u32)from[0] << 8 | from[1]) * s->stride;
+            q = vec_perm(vec_ld(0, from), vec_ld(15, from), vec_lvsl(0, from));
+            if (s->kind == SVA_COL0) {
+                col = (vector unsigned int)vec_perm(q, (vector unsigned char)zero, rgba);
+                if (s->fmt != SVC_RGBA8) col = vec_or(col, solid);
+            } else {
+                vector float v = (vector float)vec_perm(q, (vector unsigned char)zero, pick[s->fmt]);
+                if (s->fmt != SVF_F32) v = vec_ctf((vector signed int)v, 0);
+                v = vec_madd(v, s->scale, zero);
+                if (s->kind == SVA_POS) at = v; else tex[s->kind - SVA_TEX0] = v;
+            }
+        }
+        at = vec_madd(vec_splat(at, 0), c0, vec_madd(vec_splat(at, 1), c1, vec_madd(vec_splat(at, 2), c2, c3)));
+        vec_st(vec_sel(at, (vector float)col, last), 0, (f32 *)&out[i]);
+        vec_st((vector float){0.0f, 0.0f, 1.0f, 0.0f}, 16, (f32 *)&out[i]);
+        vec_st(vec_perm(tex[0], tex[1], pair), 32, (f32 *)&out[i]);
+        vec_st(vec_perm(tex[2], tex[3], pair), 48, (f32 *)&out[i]);
+    }
+    return 1;
+}
+
+/* Nothing in the program may ask for the corner as it was in the model. */
+static int small_fits(const GXState *g, const XFProgramInfo *info, GXPrimitive prim, u32 n)
+{
+    unsigned k;
+    if (n > SMALL_CORNERS || !batch_joinable(prim) || info->uses_posmtx || g_xf_mirror || !g_batch_enable) return 0;
+    for (k = 0; k < info->texgens && k < GX_NUM_TEXCOORD; k++)
+        if ((g->xf.mem[0x1040 + k] >> 7 & 0x1Fu) <= 1u) return 0;
+    return 1;
+}
+
 /* Issue the open batch, if any. Everything that puts other commands in the
  * ring or waits on the GPU calls this first. */
 static void batch_flush(void)
@@ -3973,9 +4085,11 @@ static void batch_flush(void)
 
 /* The draw just set up becomes the open batch instead of being issued. */
 static void batch_open(const GXState *g, GXPrimitive prim, unsigned vat,
-                       u16 n, u32 data_addr, int spu, u32 off, u32 base_vertex)
+                       u16 n, u32 data_addr, int spu, u32 off, u32 base_vertex, int small)
 {
-    extern u32 g_bp_generation, g_xf_generation, g_cp_generation;
+    extern u32 g_bp_generation, g_xf_generation, g_cp_generation, g_xf_rest_generation;
+    s_batch.small       = small;
+    s_batch.xf_rest     = g_xf_rest_generation;
     s_batch.open        = 1;
     s_batch.spu         = spu;
     s_batch.prim        = prim;
@@ -4004,6 +4118,13 @@ static int batch_append(const GXState *g, GXPrimitive prim, unsigned vat,
 
     if (!s_batch.open)
         return 0;
+    if (s_batch.small) {
+        /* The matrix that places it may be another one. */
+        extern u32 g_xf_rest_generation;
+        const int why = s_batch.bp_gen != g_bp_generation ? 0 : s_batch.xf_rest != g_xf_rest_generation ? 1 : s_batch.cp_gen != g_cp_generation || s_batch.vat != vat ? 2
+                      : n > SMALL_CORNERS ? 3 : s_batch.epoch != s_const_epoch || !batch_joinable(prim) ? 4 : -1;
+        if (why >= 0) { g_small_cut[why]++; return 0; }
+    } else
     if (s_batch.bp_gen != g_bp_generation || s_batch.xf_gen != g_xf_generation ||
         s_batch.cp_gen != g_cp_generation || s_batch.epoch != s_const_epoch ||
         s_batch.vat != vat)
@@ -4041,6 +4162,12 @@ static int batch_append(const GXState *g, GXPrimitive prim, unsigned vat,
         first = (io_off - s_batch.base_off) / SPU_RV_BYTES;
         if (first + n > 0xFFFFu)
             return 0;
+        if (s_batch.small) {
+            if (!small_put(g, data_addr, n, vertex_size, (RenderVertex *)dst)) return 0;
+            s_batch.xf_gen = g_xf_generation;
+            g_small_joined++;
+            goto joined;
+        }
         prof_enter(PH_SPUJOB);
         ok = vtx_build_spu_job(&g->parser.cp, vat, data_addr, n,
                                (u64)(uintptr_t)dst, &job) == 0;
@@ -4070,6 +4197,9 @@ static int batch_append(const GXState *g, GXPrimitive prim, unsigned vat,
         s_arena_used += n;
     }
 
+#ifdef __PS3__
+joined:
+#endif
     if (s_batch.nidx == 0)
         s_batch.nidx = (u32)(batch_indices(s_batch.prim, 0, s_batch.first_n,
                                            s_bidx) - s_bidx);
@@ -4532,6 +4662,7 @@ extern u32 g_draw_info_idx; extern int g_draw_info_arm; extern u32 g_draw_info_m
     }
     u32 spu_draw_io_off = 0;
     int spu_draw_active = 0;
+    int small = 0;
 
     u32 posmtx_idx = (g->xf.mem[0x1018] & 0x3Fu);   /* global default */
     /* Texture-coordinate matrix indices. MATRIXINDEX_A carries the position
@@ -4586,6 +4717,18 @@ extern u32 g_draw_info_idx; extern int g_draw_info_arm; extern u32 g_draw_info_m
             s_spu_dst = NULL;
             spu_draw_active = 1;
             goto decode_done;
+        }
+        if (vertex_count <= SMALL_CORNERS && small_fits(g, sh->xinfo, prim, vertex_count) && small_format(g, vat, data_addr, vertex_size)) {
+            u32 io_off;
+            u8 *dst = spu_vtx_reserve(vertex_count, &io_off);
+            if (dst && small_put(g, data_addr, vertex_count, vertex_size, (RenderVertex *)dst)) {
+                posmtx_idx = 0xFFu;
+                spu_draw_io_off = io_off;
+                s_spu_dst = dst;
+                spu_draw_active = small = 1;
+                g_small_begun++;
+                goto decode_done;
+            }
         }
         if (spu_vtx_active() && vertex_count > SPU_VTX_MAX_VERTS)
             g_spu_too_big++;
@@ -5015,7 +5158,7 @@ decode_done:
             g_run_draws++;
         } else if (g_batch_enable)
             batch_open(g, prim, vat, vertex_count, data_addr,
-                       spu_draw_active, off, base_vertex);
+                       spu_draw_active, off, base_vertex, small);
         else
             rsxDrawVertexArray(c, rsx_primitive(prim), 0, vertex_count);
     }
