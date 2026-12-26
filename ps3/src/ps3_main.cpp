@@ -1,6 +1,7 @@
 // Puts the game in memory the way a Wii does, then enters it.
 #include "game_image.h"
 #include "gx_front.h"
+#include "import.h"
 #include "ios.h"
 #include "ps3_runtime.h"
 #include <ctime>
@@ -60,6 +61,7 @@ void* watch(void*) {
 void* run(void*) {
     ps3_start_runtime();
     if (!ps3_map_memory()) return nullptr;
+    if (!import_files()) ps3_quit("no game to play");
     loadGame(); ps3_start_shared_block(); lowMemory();
     ps3_log("[ps3] the game is in memory\n");
     kernel_start(); hw_start(); ios_start(); gx::start();
