@@ -1230,6 +1230,19 @@ static void efb_copy_resolve(const BPCopy *copy, u32 pe_control)
     sc.inX    = rsxGetFixedUint16(src_x);
     sc.inY    = rsxGetFixedUint16(src_y);
 
+    {   /* Only the lines that are copied are named as the source. RPCS3 and ARMSX3
+         * work out how much the copy covers from the source's height: with the
+         * whole screen named, a copy of its first 456 lines was thought to be
+         * larger than its place, and what lay behind that place (the fragment
+         * programs, in this game) went back to what it had been before. */
+        const u32 first = (u32)src_y;
+        u32 lines = (u32)(src_y - (float)first + src_h + 0.999f);
+        if (lines > (u32)sc.inH - first) lines = (u32)sc.inH - first;
+        sc.offset += first * sc.pitch;
+        sc.inY = rsxGetFixedUint16(src_y - (float)first);
+        sc.inH = (u16)lines;
+    }
+
     rsxSetTransferScaleMode(c, GCM_TRANSFER_LOCAL_TO_LOCAL, GCM_TRANSFER_SURFACE);
     rsxSetTransferScaleSurface(c, &sc, &ds);
 

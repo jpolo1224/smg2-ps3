@@ -140,11 +140,4 @@ void rsx_vp_constants_invalidate(void);
  * what is actually in that memory -- not what we intended to copy into it. */
 u32 rsx_fp_readback(const RsxFragProgram *fp, u32 *out, u32 max_words);
 
-/* Graphics memory with a note of who asked for it (rsx_shader.c) */
-#include <rsx/rsx.h>
-void *rsx_noted_memalign(u32 align, u32 bytes, int line);
-void rsx_noted_free(void *m);
-#define rsxMemalign(a, b) rsx_noted_memalign(a, b, __LINE__)
-#define rsxFree(m) rsx_noted_free(m)
-
 #endif

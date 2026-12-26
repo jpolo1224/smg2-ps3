@@ -128,43 +128,9 @@ void rsx_release_block(void *ptr)
 
 /* Looking after the programs (USRDIR/debug, gx_front.cpp): a copy of each, compared
  * right after it was written and once a picture. One that is no longer what was
- * written is said, and written again. */
+ * written is said. */
 void (*g_fp_say)(const char *fmt, ...);
 #define FP_WATCH 1024
-/* Every block of graphics memory asked for and given back, the last ones */
-#define MEM_NOTES 2048
-static struct { u32 at, bytes; u32 born, gone; int line; } s_note[MEM_NOTES];
-static u32 s_note_n;
-#undef rsxMemalign
-#undef rsxFree
-void *rsx_noted_memalign(u32 align, u32 bytes, int line)
-{
-    void *m = rsxMemalign(align, bytes);
-    const u32 i = s_note_n++ % MEM_NOTES;
-    s_note[i].at = (u32)(size_t)m; s_note[i].bytes = bytes; s_note[i].born = s_shader_epoch; s_note[i].gone = 0; s_note[i].line = line;
-    return m;
-}
-void rsx_noted_free(void *m)
-{
-    u32 i;
-    for (i = 0; i < MEM_NOTES; i++) if (s_note[i].at == (u32)(size_t)m && !s_note[i].gone) s_note[i].gone = s_shader_epoch;
-    rsxFree(m);
-}
-#define rsxMemalign(a, b) rsx_noted_memalign(a, b, __LINE__)
-#define rsxFree(m) rsx_noted_free(m)
-static void fp_watch_map(u32 at)
-{
-    u32 i; const volatile u32 *p = (const volatile u32 *)(size_t)at; u32 lo = 0, hi = 0;
-    static int maps;
-    if (maps++ >= 4) return;
-    while (lo < 0x40000u && !p[-(s32)lo / 4 - 1]) lo += 4;
-    while (hi < 0x40000u && !p[hi / 4]) hi += 4;
-    g_fp_say("[fp] zeros from %08x to %08x\n", (unsigned)(at - lo), (unsigned)(at + hi));
-    for (i = 0; i < MEM_NOTES; i++)
-        if (s_note[i].at && s_note[i].at < at + 0x20000u && s_note[i].at + s_note[i].bytes + 0x20000u > at)
-            g_fp_say("[fp]  block %08x to %08x, line %d, from picture %u to %u\n", (unsigned)s_note[i].at, (unsigned)(s_note[i].at + s_note[i].bytes),
-                     s_note[i].line, (unsigned)s_note[i].born, (unsigned)s_note[i].gone);
-}
 static struct { u32 *at, *copy; u32 words, serial, born; } s_fpw[FP_WATCH];
 static u32 s_fpw_n, s_fpw_said;
 
@@ -184,8 +150,7 @@ static u32 fp_watch_check(u32 i, const char *when)
                  (unsigned)s_fpw[i].serial, (unsigned)s_fpw[i].words, (unsigned)(size_t)at, (unsigned)s_fpw[i].born, (unsigned)bad, when,
                  (unsigned)s_shader_epoch, (unsigned)first, (unsigned)now, (unsigned)s_fpw[i].copy[first]);
     }
-    if (g_fp_say && !now) fp_watch_map((u32)(size_t)at);
-    for (k = 0; k < s_fpw[i].words; k++) at[k] = s_fpw[i].copy[k];
+    s_fpw[i].at = NULL;                 /* said once */
     return bad;
 }
 
