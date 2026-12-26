@@ -127,6 +127,32 @@ GAME_FUNCTION(0x8054B440, KPADReadEx) {
     if (result) at(result) = 0;
     GIVE(room ? records(to, int(room)) : 0)
 }
+// The ball is rolled by tilting a remote held upright, the bird flown by tilting one that points at the screen. Here the left
+// stick says how far: these three functions are all through which the game reads the tilt. Only they hear of it, so that no
+// push of the stick is taken for a shake. The angles are the game's, found by Faceship (crates/input/src/tilt.rs).
+namespace {
+void tilted(uint32_t to, bool ball) {
+    static float lean[2]; static uint64_t before; const uint64_t now = ticks();
+    float push[2]; stick(s_pad.ANA_L_H, s_pad.ANA_L_V, push);
+    const float step = 6.0f * std::min(float(now - before) / float(TICKS), 0.25f); before = now;  // a hand takes a moment to turn a remote
+    for (int i = 0; i < 2; i++) lean[i] += std::clamp(push[i] - lean[i], -step, step);
+    float x, y, z;
+    if (ball) {  // nothing under 5 degrees, all of it at 25, and at rest it leans 10 towards the screen
+        const auto angle = [](float v) { return v == 0.0f ? 0.0f : (v < 0.0f ? -5.0f : 5.0f) + v * 20.0f; };
+        const float ahead = (10.0f + angle(lean[1])) * 0.017453293f, aside = angle(lean[0]) * 0.017453293f;
+        y = -cosf(ahead); z = sinf(ahead); x = tanf(aside) * -y;
+        const float l = 1.0f / sqrtf(x * x + y * y + z * z); x *= l; y *= l; z *= l;
+    } else {     // the nose from 49 degrees up to 37 down, 25 up is level flight
+        y = -0.42f + lean[1] * (lean[1] < 0.0f ? 0.33f : 1.02f);
+        const float room = sqrtf(std::max(1.0f - y * y, 0.0f)); x = std::clamp(lean[0] * 0.9f, -room, room); z = sqrtf(std::max(1.0f - x * x - y * y, 0.0f));
+    }
+    float* const f = &at<float>(to); f[0] = x; f[1] = y; f[2] = z;
+}
+}
+GAME_FUNCTION(0x804407C0, SphereAccelSensor_getPadAcceleration) { tilted(c.gpr[4], true); return false; }
+GAME_FUNCTION(0x804480B0, TamakoroTutorial_control) { tilted(c.gpr[3] + 156, true); return false; }  // the hand in the ball's lesson
+GAME_FUNCTION(0x80029F20, getCorePadAcceleration) { tilted(c.gpr[3], false); GIVE(1) }  // the bird's flight and its lesson
+
 GAME_FUNCTION(0x805EA0C0, WPADInit) { (void)c; return false; }
 GAME_FUNCTION(0x805EA180, WPADGetStatus) GIVE(3)
 GAME_FUNCTION(0x805EA190, WPADGetSensorBarPosition) GIVE(1)
