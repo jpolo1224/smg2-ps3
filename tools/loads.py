@@ -39,10 +39,13 @@ marks = [i for i, x in enumerate(e) if x[0] == 0xFFFFFFFF]
 print(len(e), 'entries,', len(marks), 'pictures begin')
 if len(marks) < 2: sys.exit('no whole picture in the ring')
 warm = marks[len(marks) // 2] if len(marks) > 2 else marks[0]; end = marks[-1]; pics = sum(warm <= m < end for m in marks)
-second, memory, place, stores = defaultdict(int), defaultdict(int), defaultdict(int), defaultdict(int); threads = defaultdict(int)
+second, memory, place, stores = defaultdict(int), defaultdict(int), defaultdict(int), defaultdict(int); threads = defaultdict(int); ahead = defaultdict(int)
 for i, (a, pc, th) in enumerate(e[:end]):
     if a == 0xFFFFFFFF or not pc: continue
     st = pc & 1; line = a >> 7; count = i >= warm
+    if pc & 2:   # asked for ahead: taken to be there in time
+        if not l1.touch(line) and not l2.touch(line) and count: ahead[pc & ~3] += 1
+        continue
     if st:
         l1.touch(line, False)
         if not l2.touch(line) and count: stores[pc & ~1] += 1
@@ -50,6 +53,7 @@ for i, (a, pc, th) in enumerate(e[:end]):
         if l2.touch(line):
             if count: second[pc & ~1] += 1
         elif count: memory[pc & ~1] += 1; place[(name(pc), what(a))] += 1; threads[th] += 1
+print(f'asked for ahead and taken from memory: {sum(ahead.values()) / pics:.0f} a picture')
 S, M, W = (sum(x.values()) / pics for x in (second, memory, stores))
 print(f'{pics} pictures counted, second cache {KB} KB: a picture {S:.0f} loads from the second cache, {M:.0f} from memory (stores to lines not there {W:.0f}): about {(S * 40 + M * 450) / 3.2e6:.2f} ms; by thread', {hex(k): round(v / pics) for k, v in threads.items()})
 f = defaultdict(lambda: [0, 0, 0])

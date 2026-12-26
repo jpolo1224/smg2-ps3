@@ -301,13 +301,18 @@ inline bool sameMasked(uint32_t mask, uint32_t w) {
 // Where the strips of a shape in a display list end. To find that, the head of every strip has to be looked at, and on a PS3
 // each lies in a line of memory of its own. So it is kept until the list's memory changes; the head of
 // the last strip, next to what is read afterwards anyway, is compared as well, and now and then all is read again.
-struct Kept { uint32_t at, limit, bytes, prims, corners, index, seq, made, last, word; uint16_t size; uint8_t vat, op; };
-constexpr uint32_t KEPT = 4096; Kept s_kept[KEPT]; uint32_t s_picture = 0; uint64_t s_keptHits, s_keptMade, s_keptWrong;
+struct alignas(64) Kept { uint32_t at, limit, bytes, prims, corners, index, seq, made, last, word; uint16_t size; uint8_t vat, op; };
+constexpr uint32_t KEPT = 4096; alignas(128) Kept s_kept[KEPT]; uint32_t s_picture = 0; uint64_t s_keptHits, s_keptMade, s_keptWrong;
 
 // Reads whole commands; what is left of one that has not arrived in full waits for the next turn.
 size_t parse(const uint8_t* const start, size_t n, bool list) {
     const uint8_t *p = start, *const end = start + n;
+    // Commands are read in the order they lie in memory, and a PS3 waits 450 cycles for a line it has not asked for before.
+    // Three lines ahead for the stream; a short list is registers, all of it; a long one is a shape, whose strips are passed over.
+    const auto lineOf = [](const uint8_t* a) { return reinterpret_cast<const uint8_t*>(uintptr_t(a) & ~uintptr_t(127)); };
+    const uint8_t* ahead = lineOf(start) + 128; const size_t by = !list || n <= 1024 ? 384 : 0;
     while (p < end) {
+        if (ahead < p + by) { if (ahead < p) ahead = lineOf(p); for (; ahead < p + by && ahead < end; ahead += 128) __builtin_prefetch(ahead); }
         const size_t have = size_t(end - p);
         const uint8_t op = *p;
         if (op >= 0x80 && op < 0xC0) {

@@ -2120,9 +2120,7 @@ static u32           s_arena_capacity;
 #define FP_WORDS_MAX 2048
 
 typedef struct {
-    int  used;
-    u32  last_use;              /* shader_lookup_clock at the last hit */
-    u64  key;
+    int  used;                  /* its key is in the set (ShaderSet) */
     RsxVertProgram vp;
     u32 *vp_code;               /* exactly the program's words (malloc) */
     /* What the generated vertex program reads out of the constant file. The
@@ -2134,8 +2132,6 @@ typedef struct {
 
 typedef struct {
     int  used;
-    u32  last_use;
-    u64  key;
     RsxFragProgram fp;
 } FpEntry;
 
@@ -2149,6 +2145,16 @@ typedef struct {
 static VpEntry s_vcache[VP_CACHE_SIZE];
 static FpEntry s_fcache[FP_CACHE_SIZE];
 
+/* The keys of a set's ways and when each was last used, in one line of a PS3's
+ * cache: they were in the entries, and a lookup waited for up to eight lines. */
+typedef struct {
+    u64 key[SHADER_CACHE_WAYS];
+    u32 last[SHADER_CACHE_WAYS];
+    u8  used[SHADER_CACHE_WAYS];
+} __attribute__((aligned(128))) ShaderSet;
+static ShaderSet s_vsets[VP_CACHE_SIZE / SHADER_CACHE_WAYS];
+static ShaderSet s_fsets[FP_CACHE_SIZE / SHADER_CACHE_WAYS];
+
 static void shader_caches_clear(void)
 {
     unsigned i;
@@ -2158,6 +2164,8 @@ static void shader_caches_clear(void)
         free(s_vcache[i].vp_code);
     memset(s_vcache, 0, sizeof s_vcache);
     memset(s_fcache, 0, sizeof s_fcache);
+    memset(s_vsets, 0, sizeof s_vsets);
+    memset(s_fsets, 0, sizeof s_fsets);
 }
 
 static unsigned shader_entries_used(void)
@@ -2259,6 +2267,8 @@ int gx_render_init(void)
     memset(&g_gx_render, 0, sizeof g_gx_render);
     memset(s_vcache, 0, sizeof s_vcache);
     memset(s_fcache, 0, sizeof s_fcache);
+    memset(s_vsets, 0, sizeof s_vsets);
+    memset(s_fsets, 0, sizeof s_fsets);
     memset(s_efb_surf, 0, sizeof s_efb_surf);
     efb_copy_reset();
 
@@ -2718,26 +2728,18 @@ static ShaderEntry *shaders_for_state(const GXState *g)
     return e;
 }
 
-/* The way a set-associative lookup picks its slot: the entry already holding
- * `key`, else the free or least recently used way. */
-#define SHADER_SET_LOOKUP(cache, size, key, clock, found, victim)                 \
-    do {                                                                       \
-        unsigned w_;                                                           \
-        typeof(&(cache)[0]) set_ = &(cache)[(unsigned)((key) %                  \
-            ((size) / SHADER_CACHE_WAYS)) * SHADER_CACHE_WAYS];                \
-        (found) = NULL;                                                        \
-        (victim) = &set_[0];                                                   \
-        for (w_ = 0; w_ < SHADER_CACHE_WAYS; w_++) {                           \
-            if (set_[w_].used && set_[w_].key == (key)) {                      \
-                set_[w_].last_use = (clock);                                   \
-                (found) = &set_[w_];                                           \
-                break;                                                         \
-            }                                                                  \
-            if (!set_[w_].used ||                                              \
-                ((victim)->used && set_[w_].last_use < (victim)->last_use))    \
-                (victim) = &set_[w_];                                          \
-        }                                                                      \
-    } while (0)
+/* The way a set-associative lookup picks its slot: the one already holding
+ * `key` (*hit), else the free or least recently used way. */
+static unsigned shader_way(ShaderSet *s, u64 key, u32 clock, int *hit)
+{
+    unsigned w, victim = 0;
+    for (w = 0; w < SHADER_CACHE_WAYS; w++) {
+        if (s->used[w] && s->key[w] == key) { s->last[w] = clock; *hit = 1; return w; }
+        if (!s->used[w] || (s->used[victim] && s->last[w] < s->last[victim])) victim = w;
+    }
+    *hit = 0;
+    return victim;
+}
 
 static VpEntry *vertex_program_for_state(const GXState *g, u32 clock)
 {
@@ -2748,14 +2750,20 @@ static VpEntry *vertex_program_for_state(const GXState *g, u32 clock)
     XFProgramInfo xinfo;
     u64 t0, t1;
 
-    SHADER_SET_LOOKUP(s_vcache, VP_CACHE_SIZE, key, clock, e, victim);
-    if (e)
-        return e;
+    ShaderSet *const set = &s_vsets[(unsigned)(key % (VP_CACHE_SIZE / SHADER_CACHE_WAYS))];
+    int hit;
+    const unsigned way = shader_way(set, key, clock, &hit);
+    victim = &s_vcache[(unsigned)(set - s_vsets) * SHADER_CACHE_WAYS + way];
+    if (hit) {
+        __builtin_prefetch(victim);     /* read after the pixel program is found */
+        return victim;
+    }
 
     if (g_prof.depth == 0 || g_prof.stack[g_prof.depth] != PH_SHGEN)
         prof_enter(PH_SHGEN);
     t0 = prof_tb();
     e = victim;
+    set->used[way] = 0;                 /* until it is made */
     free(e->vp_code);       /* uploaded through the ring at bind: nothing
                              * queued still reads this copy */
     memset(e, 0, sizeof *e);
@@ -2776,8 +2784,7 @@ static VpEntry *vertex_program_for_state(const GXState *g, u32 clock)
     rsx_vp_create(&e->vp, e->vp_code, ve.used, ve.used / 4,
                   ve.input_mask, ve.output_mask);
     e->xinfo = xinfo;
-    e->key = key;
-    e->last_use = clock;
+    set->key[way] = key; set->last[way] = clock; set->used[way] = 1;
     e->used = 1;
     t1 = prof_tb();
     g_sg_ticks[1] += t1 - t0;                /* vertex program */
@@ -2795,14 +2802,20 @@ static FpEntry *fragment_program_for_state(const GXState *g, u32 clock)
     TevProgramInfo tinfo;
     u64 t0, t1, t2;
 
-    SHADER_SET_LOOKUP(s_fcache, FP_CACHE_SIZE, key, clock, e, victim);
-    if (e)
-        return e;
+    ShaderSet *const set = &s_fsets[(unsigned)(key % (FP_CACHE_SIZE / SHADER_CACHE_WAYS))];
+    int hit;
+    const unsigned way = shader_way(set, key, clock, &hit);
+    victim = &s_fcache[(unsigned)(set - s_fsets) * SHADER_CACHE_WAYS + way];
+    if (hit) {
+        __builtin_prefetch(victim);
+        return victim;
+    }
 
     if (g_prof.depth == 0 || g_prof.stack[g_prof.depth] != PH_SHGEN)
         prof_enter(PH_SHGEN);
     t0 = prof_tb();
     e = victim;
+    set->used[way] = 0;                 /* until it is made */
     if (e->used)
         rsx_fp_destroy(&e->fp);
     memset(e, 0, sizeof *e);
@@ -2835,8 +2848,7 @@ static FpEntry *fragment_program_for_state(const GXState *g, u32 clock)
                       tev_texcoord_mask(&g->bp) | (g_tev_carry ? 1u << TEV_CARRY_COORD : 0u)) != 0)
         return NULL;
     g_sg_ticks[3] += prof_tb() - t2;         /* upload */
-    e->key = key;
-    e->last_use = clock;
+    set->key[way] = key; set->last[way] = clock; set->used[way] = 1;
     e->used = 1;
     g_sg_count++;
     g_gx_render.programs_built++;
@@ -3065,6 +3077,11 @@ static ShaderEntry *shaders_for_state_impl(const GXState *g)
     if (!f)
         return NULL;
     g_gx_render.program_hits++;
+    if (pair.vp != &v->vp) {            /* loading it copies all of it into the ring */
+        const char *code = (const char *)v->vp.ucode;
+        u32 k;
+        for (k = 0; k < v->vp.words * 4u && k < 1024u; k += 128u) __builtin_prefetch(code + k);
+    }
     pair.vp = &v->vp;
     pair.fp = &f->fp;
     pair.xinfo = &v->xinfo;
@@ -5254,6 +5271,11 @@ static int run_next(u32 cmd_addr, u32 cmd_bytes, u32 vsize, u32 *pos,
         return 0;
     *op = mem_read8(cmd_addr + *pos);
     *n  = mem_read16(cmd_addr + *pos + 1u);
+    {   /* Every strip's head lies in a line of its own, and strips of a shape are
+         * much the same length: the next two are asked for now. */
+        const u32 size = 3u + *n * vsize, next = cmd_addr + *pos + size;
+        if (*pos + size + 3u < cmd_bytes) { __builtin_prefetch(mem_ptr(next)); if (size > 64u && *pos + 2u * size < cmd_bytes) __builtin_prefetch(mem_ptr(next + size)); }
+    }
     return 1;
 }
 
