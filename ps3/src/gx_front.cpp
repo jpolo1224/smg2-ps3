@@ -368,6 +368,9 @@ void housekeeping() {
         idle = i; time = t; sounds = f;
     }
     { static uint64_t left; if (s_skip.count != left) ps3_log("[gx] %llu pictures left out to keep the game at its speed\n", (unsigned long long)(s_skip.count - left)); left = s_skip.count; }
+    if (const uint64_t from = s_read.load(), to = s_written.load(); from != to && frames == shown) {
+        const uint8_t* const b = s_ring + from % RING; ps3_log("[gx] %u bytes of commands are waiting: %02x %02x %02x %02x %02x %02x %02x %02x\n", unsigned(to - from), b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
+    }
     { unsigned system, own; ps3_free_memory(&system, &own); ps3_log("[ps3] main memory: %u KB not taken yet, %u KB free in what was\n", system, own); }
     {   // is it the RSX that is too slow?
         static uint64_t ticksWas; static uint32_t countWas, longWas; const uint64_t a = g_rsx_behind_ticks; const uint32_t n = g_rsx_behind_count, l = g_rsx_behind_long;
@@ -424,6 +427,8 @@ void flush() { if (!s_up) return; ps3_drain_fifo(); if (s_rung != s_written.load
 bool owns(uint32_t a) { const uint32_t o = a & 0x01FFFFFFu; return o < 0x80 || (o >= 0x1000 && o < 0x1100) || (o >= PI_BASE && o < 0x3018); }
 uint32_t read(uint32_t a, uint32_t size) {
     const uint32_t o = a & 0x01FFFFFFu;
+    // What is waiting for an answer does not show: the game writes back what it read, and would answer the other one too
+    if (o == PE_INTERRUPT) return reg<uint16_t>(o) & 3;
     return size == 4 ? reg<uint32_t>(o) : size == 2 ? __atomic_load_n(reinterpret_cast<uint16_t*>(s_reg + o), __ATOMIC_ACQUIRE) : s_reg[o];
 }
 void write(uint32_t a, uint32_t v, uint32_t size) {
