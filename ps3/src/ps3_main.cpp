@@ -3,6 +3,7 @@
 #include "gx_front.h"
 #include "ios.h"
 #include "ps3_runtime.h"
+#include <ctime>
 #include <cstdio>
 #include <cstdlib>
 #include <malloc.h>
@@ -46,6 +47,11 @@ void lowMemory() {
         {0x80003120u, 0x93600000u}, {0x80003124u, 0x90000800u}, {0x80003128u, 0x935E0000u}, {0x80003130u, 0x935E0000u}, {0x80003134u, 0x93600000u}, {0x80003138u, 0x11},
         {0x80003140u, 0x0038161Du}, {0x80003144u, 0x00062507u}, {0x80003148u, 0x93600000u}, {0x8000314Cu, 0x93620000u}, {0x80003180u, at(0x80000000u)}, {0x80003184u, 0x80000000u}, {0x80003158u, 0x0000FF16u}, {0x8000315Cu, 0x80000000u}, {0x80003188u, 0x0038161Du}, {0x80003194u, 0}};
     for (auto& e : list) at(e[0]) = e[1];
+    // Before a game begins, a Wii's menu sets the processor's clock to the time since 2000. Here the game's code adds this to the
+    // upper half it reads (tools/lift): differences and the lower half stay as they are, and the date is right to half a minute.
+    const int64_t since = int64_t(time(nullptr)) - 946684800, behind = since > 0 ? since * int64_t(TICKS) - int64_t(ticks()) : 0;
+    at(DATE) = behind > 0 ? uint32_t((behind + 0x80000000ll) >> 32) : 0;
+    ps3_log("[ps3] %lld seconds since 2000, clock %u ahead\n", (long long)since, unsigned(at(DATE)));
 }
 void* watch(void*) {
     for (unsigned s = 1;; s++) { sleep(1); if (s == 3 || s == 8 || s == 20 || s == 40 || s % 60 == 0) kernel_status(); }

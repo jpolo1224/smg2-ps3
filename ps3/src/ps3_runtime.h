@@ -19,7 +19,7 @@ static_assert(offsetof(CpuContext, fpr) == 0x98);
 
 // The block the game's code and ours share: tools/lift/lift.h
 constexpr uint32_t CTX = 0x807E3200u;
-constexpr uint32_t PS1 = CTX, HLE = CTX + 0x128, TRAP = CTX + 0x12C, FAST = CTX + 0x648, FIFO = CTX + 0x130, MSR = CTX + 0x134, ONE = CTX + 0x138, HOST_SP = CTX + 0x13C, HOST_TOC = CTX + 0x140, HOST_TLS = CTX + 0x144, PEND = CTX + 0x158, SPR = CTX + 0x200, DYN = CTX + 0x3C0;
+constexpr uint32_t PS1 = CTX, HLE = CTX + 0x128, TRAP = CTX + 0x12C, FAST = CTX + 0x648, DATE = CTX + 0x64C, FIFO = CTX + 0x130, MSR = CTX + 0x134, ONE = CTX + 0x138, HOST_SP = CTX + 0x13C, HOST_TOC = CTX + 0x140, HOST_TLS = CTX + 0x144, PEND = CTX + 0x158, SPR = CTX + 0x200, DYN = CTX + 0x3C0;
 
 // The game's memory lies at its own addresses, and both consoles store numbers the same way round
 template <typename T = uint32_t> inline T& at(uint32_t a) { return *reinterpret_cast<T*>(uintptr_t(a)); }

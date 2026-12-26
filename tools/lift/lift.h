@@ -18,6 +18,7 @@ constexpr int BASE = int(AT - game::R13);
 constexpr int PS1 = BASE, SPILL = BASE + 0x100, LR = BASE + 0x120, HLE = BASE + 0x128, TRAP = BASE + 0x12C, FIFO = BASE + 0x130, MSR = BASE + 0x134, ONE = BASE + 0x138, HOST_SP = BASE + 0x13C, HOST_TOC = BASE + 0x140, HOST_TLS = BASE + 0x144, T0 = BASE + 0x148, T1 = BASE + 0x150, PEND = BASE + 0x158, LIMIT = BASE + 0x160, SCALE = BASE + 0x180, UPSCALE = BASE + 0x1C0 /* 16 floats each: 1 / 2^n, 2^n */, SPR = BASE + 0x200, DYN = BASE + 0x3C0 /* per format: 1 / 2^n, 2^n */;
 }
 namespace ctx { constexpr int FLOATS = BASE + 0x680; }  // 16 on their way to the graphics fifo
+namespace ctx { constexpr int DATE = BASE + 0x64C; }  // added to the upper half of the clock: a Wii's menu sets it to the time since 2000
 namespace ctx { constexpr int FAST = BASE + 0x648; }  // where ps3_fast_entry lies (glue.S)
 constexpr int SDA2_OFF = int(game::SDA2 - game::R13), SDA_OFF = int(game::SDA - game::R13);
 
