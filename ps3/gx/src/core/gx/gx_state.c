@@ -190,8 +190,20 @@ static int bp_write_acts(u8 reg)
            reg == BP_TRIGGER_EFB_COPY || (reg >= 0x64u && reg <= 0x68u) || reg == BP_BP_MASK;
 }
 
+u32 g_bp_by[256];               /* which registers changed, for the log */
+
 void gx_state_load_bp(GXState *g, u8 reg, u32 value)
 {
+    /* The mask alone changes nothing yet; the write after it is judged by what it leaves. */
+    if (reg == BP_BP_MASK) {
+        g->bp.raw[BP_BP_MASK] = value & 0x00FFFFFFu;
+        return;
+    }
+    /* 0xE0..0xE7 are two sets in one, the registers and the constants: what the other one got last says nothing. */
+    if (reg >= 0xE0u && reg <= 0xE7u && g->bp.tev_last[value >> 23 & 1u][reg - 0xE0u] == (value & 0x00FFFFFFu)) {
+        g->bp.raw[BP_BP_MASK] = 0x00FFFFFFu;
+        return;
+    }
     {   /* The value the write would leave, with a pending mask applied as
          * bp_write applies it (not to the TEV colour registers). */
         const u32 mask = g->bp.raw[BP_BP_MASK];
@@ -204,6 +216,7 @@ void gx_state_load_bp(GXState *g, u8 reg, u32 value)
         }
     }
     g_bp_generation++;
+    g_bp_by[reg]++;
     {
         u32 masked = value & 0x00FFFFFFu;
         if (g->bp.raw[reg] != masked &&

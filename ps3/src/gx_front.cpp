@@ -51,7 +51,7 @@ const char* mkw_renderer_profile(); void mkw_prof_parse_begin(); void mkw_prof_p
 void gx_render_why(char* to, unsigned size, double pictures);
 void vram_state(uint32_t out[4]);
 extern uint64_t g_sg_count, g_sg_ticks[4], g_fp_recolored, g_small_joined, g_small_begun, g_small_cut[6];
-extern int g_light_report;
+extern int g_light_report; extern uint32_t g_bp_by[256];
 extern "C" void (*g_fp_say)(const char*, ...); extern int g_ftrace_arm; extern uint32_t g_ftrace_from, g_draw_skip_min, g_draw_skip_max, g_draw_info_idx, g_draw_info_minv, g_draw_info_tex; extern int g_draw_info_arm; int gx_render_dump_copy(unsigned index, void (*say)(const char*, ...));
 double rsx_display_hz(void);
 void log_init(void);
@@ -281,6 +281,12 @@ struct Acts { bool at[256] = {}; constexpr Acts() { for (int i : {0x45, 0x47, 0x
 constexpr Acts s_acts;
 inline bool sameBp(uint32_t w) { return s_bpNow[w >> 24] == (w & 0xFFFFFF) && s_bpNow[0xFE] == 0xFFFFFF && !s_acts.at[w >> 24]; }
 
+// A mask and the write it is for, together: whether nothing is different afterwards
+inline bool sameMasked(uint32_t mask, uint32_t w) {
+    const uint32_t r = w >> 24, now = s_bpNow[r];
+    return mask >> 24 == 0xFE && r != 0xFE && !s_acts.at[r] && (r < 0xE0 || r > 0xE7) && s_bpNow[0xFE] == 0xFFFFFF && !((now ^ w) & mask & 0xFFFFFF);
+}
+
 // Where the strips of a shape in a display list end. To find that, the head of every strip has to be looked at, and on a PS3
 // each lies in a line of memory of its own. So it is kept until the list's memory changes; the head of
 // the last strip, next to what is read afterwards anyway, is compared as well, and now and then all is read again.
@@ -364,6 +370,7 @@ size_t parse(const uint8_t* const start, size_t n, bool list) {
                 if (s_bpNow && !SEES) {
                     const uint8_t* const from = p;
                     while (end - p >= 5 && *p == 0x61 && sameBp(rd<uint32_t>(p + 1))) p += 5;
+                    while (end - p >= 10 && p[0] == 0x61 && p[1] == 0xFE && p[5] == 0x61 && sameMasked(rd<uint32_t>(p + 1), rd<uint32_t>(p + 6))) p += 10;
                     s_bpSame += unsigned(p - from) / 5;
                     if (p != from) continue;
                     s_bpAll++;
@@ -440,6 +447,9 @@ void housekeeping() {
           if (phases) { char line[1100]; snprintf(line, sizeof line, "%s", mkw_renderer_profile()); for (char* p = std::strtok(line, "\n"); p; p = std::strtok(nullptr, "\n")) ps3_log("[phase] %s\n", p); } }
         { static uint64_t w[8]; const uint64_t v[8] = {g_small_begun, g_small_joined, g_small_cut[0], g_small_cut[1], g_small_cut[2], g_small_cut[3], g_small_cut[4], 0}; double d[8]; for (unsigned i = 0; i < 8; i++) { d[i] = n ? double(v[i] - w[i]) / double(n) : 0.0; w[i] = v[i]; }
           ps3_log("[gx] small shapes a picture: %.0f begin a draw, %.0f join it; what follows does not join for its colours or textures %.0f, matrices %.0f, format %.0f, size %.0f, else %.0f\n", d[0], d[1], d[2], d[3], d[4], d[5], d[6]); }
+        { static uint32_t was[256]; char line[200]; unsigned at = 0; line[0] = 0; uint32_t d[256]; for (unsigned i = 0; i < 256; i++) { d[i] = g_bp_by[i] - was[i]; was[i] = g_bp_by[i]; }
+          for (unsigned k = 0; k < 12 && n; k++) { unsigned best = 0; for (unsigned i = 1; i < 256; i++) if (d[i] > d[best]) best = i; if (!d[best]) break; at += unsigned(snprintf(line + at, sizeof line - at, " %02x %.0f", best, double(d[best]) / double(n))); d[best] = 0; }
+          ps3_log("[gx] pixel registers that changed most, each with how often a picture:%s\n", line); }
         { static uint64_t built, again; ps3_log("[gx] programs made: %llu, of them %llu the same as an earlier one in other colours\n", (unsigned long long)(g_sg_count - built), (unsigned long long)(g_fp_recolored - again)); built = g_sg_count; again = g_fp_recolored; }
         { static uint64_t w[5]; const uint64_t q[5] = {s_keptHits, s_keptMade, s_keptWrong, s_bpSame, s_bpAll}; if (n0 && n)
             ps3_log("[gx] ends of shapes a picture: %.0f known, %.1f looked for; %llu had changed unsaid; pixel registers: %.0f that hold it already, %.0f others\n", double(q[0] - w[0]) / double(n), double(q[1] - w[1]) / double(n), (unsigned long long)(q[2] - w[2]), double(q[3] - w[3]) / double(n), double(q[4] - w[4]) / double(n));

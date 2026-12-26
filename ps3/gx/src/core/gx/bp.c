@@ -448,6 +448,7 @@ void bp_write(BPState *bp, u8 reg, u32 value)
         unsigned rn   = (reg - 0xE0u) >> 1;
         int      hi   = reg & 1;
         int      kon  = (value >> 23) & 1;
+        bp->tev_last[kon][reg - 0xE0u] = value;
         float  (*bank)[4] = kon ? bp->tev_konst : bp->tev_reg;
         unsigned a4 = value & 0x7FFu, b4 = (value >> 12) & 0x7FFu;
         float fa, fb;

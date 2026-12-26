@@ -30,7 +30,8 @@ static void make(List& l) {
     b(8); b(0x50); w(0x200 | rnd(2) << 11 | rnd(3) << 13); b(8); b(0x60); w(rnd(3)); b(8); b(0x70); w(rnd(2) | 4 << 1 | 5 << 14 | rnd(8) << 21 | 1 << 30);
     // sizes as the reader has them
     s_sizeKnown = 0; { const uint8_t* q = mem + l.at; for (int i = 0; i < 3; i++, q += 6) loadCp(q[1], rd<uint32_t>(q + 2)); } const uint32_t size = vertexSize(0); told.clear();
-    while (p < end - 400) switch (rnd(12)) {
+    while (p < end - 400) switch (rnd(13)) {
+        case 12: for (int k = rnd(5); k >= 0; k--) { b(0x61); b(0xFE); b(0); b(0); b(rnd(4)); if (!rnd(6)) continue; b(0x61); b(rnd(9) ? 0xC0 + rnd(3) : 0xE0 + rnd(2)); b(0); b(0); b(rnd(4)); } break;  // a mask and what it is for
         case 0: b(0x61); b(rnd(3) ? 0x28 + rnd(3) : 0xFE); b(0); b(0); b(rnd(4)); break;
         case 1: for (int k = rnd(5); k >= 0; k--) { b(0x61); b(0xC0 + rnd(3)); b(0); b(0); b(rnd(2)); } break;
         case 2: b(0x10); w(3 << 16 | rnd(9)); for (int i = 0; i < 4; i++) w(rnd(9)); break;

@@ -299,6 +299,7 @@ typedef struct {
     int tlut_loaded;            /* a palette has been copied in            */
     u16 (*read16)(u32 addr);    /* supplied by the embedder; may be NULL   */
 
+    u32 tev_last[2][8];         /* what was last written to 0xE0..0xE7: registers, constants */
 } BPState;
 
 /* ------------------------------------------------------------------ */
