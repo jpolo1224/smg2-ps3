@@ -341,7 +341,7 @@ void housekeeping() {
     {   // debug/trace.txt: one picture's shapes and the textures made by drawing are written to files next to it, and it is removed
         static int asks = -1; static uint64_t looked; struct stat st; static const char file[] = "/dev_hdd0/game/" PS3_ID "/USRDIR/debug/trace.txt";
         if (asks < 0) asks = !stat("/dev_hdd0/game/" PS3_ID "/USRDIR/debug", &st);
-        if (asks == 2 && !g_ftrace_arm) { asks = 1; for (unsigned i = 0; i < 64; i++) gx_render_dump_copy(i, [](const char*, ...) {}); ps3_log("[gx] a picture was written down\n"); }
+        if (asks == 2 && !g_ftrace_arm) { asks = 1; for (unsigned i = 0; i < 96; i++) gx_render_dump_copy(i, ps3_log); ps3_log("[gx] a picture was written down\n"); }
         if (asks == 1 && t - looked > TICKS) { looked = t; if (!stat(file, &st)) { unlink(file); g_ftrace_arm = 1; asks = 2; } }
     }
     if (t - report < 79800000ull * 10) return;
