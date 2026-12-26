@@ -9,6 +9,7 @@
 //  - Jumps through a register: the place the game's code had in memory holds, for each instruction, where it is now.
 //  - r2 is free: what the game reached with it is as near to r13. It is our one spare register.
 #include "lift.h"
+#include "../ppu.h"
 const std::map<uint32_t, std::vector<uint32_t>> OWN = {  // small functions written for the PS3 by hand: own.S
 #include "own.inc"
 };
@@ -718,13 +719,27 @@ void Lift::run() {
         if ((i.op == 16 || i.op == 18 || (i.op == 19 && (i.x == 16 || i.x == 528))) && ins[k].w & 1) { s.clean &= KEEP; s.strict &= KEEP; s.known &= KEEP; s.near &= KEEP; if (target[k] >= 0) s.gknown &= ~sets[target[k]]; }
         ins[k].first = u32(ops.size()); ins[k].n = uint16_t(buf.size()); ops.insert(ops.end(), buf.begin(), buf.end());
     }
+    // ---- the order a PS3 likes (order.cpp), between two jumps. An instruction with a jump inside what became of it (into
+    // ours, or a function written by hand) stays as it is.
+    by.resize(ops.size()); for (int k = 0; k < N; k++) for (int q = 0; q < ins[k].n; q++) by[ins[k].first + q] = k;
+    if (!counting && !getenv("LIFT_ASIS")) {
+        std::vector<Op*> row; std::vector<size_t> spot; size_t moved = 0, rows = 0;
+        auto end = [&] { std::vector<int> to; if (reorder(row, to)) { std::vector<Op> o; std::vector<int> b; for (int q : to) { o.push_back(*row[q]); b.push_back(by[spot[q]]); } for (size_t q = 0; q < row.size(); q++) { moved += size_t(to[q]) != q; ops[spot[q]] = o[q]; by[spot[q]] = b[q]; } rows++; } row.clear(); spot.clear(); };
+        for (int k = 0; k < N; k++) {
+            if (ins[k].leader || ins[k].at != ins[k - 1].at + 4) end();
+            bool jumps = false; for (int q = 0; q < ins[k].n; q++) { const Op& o = ops[ins[k].first + q]; const u32 h = o.w >> 26; jumps |= o.kind || h == 16 || h == 18 || h == 19; }
+            for (int q = 0; q < ins[k].n; q++) { Op& o = ops[ins[k].first + q]; if (jumps || Ppu::of(o.w).fixed) { end(); continue; } row.push_back(&o); spot.push_back(ins[k].first + q); if (row.size() == 160) end(); }
+        }
+        end(); count["rows in another order"] = int(rows); count["instructions in another place"] = int(moved);
+    }
+    whole.assign(N, 1); { int most = -1; for (int k = 0; k < N; k++) { for (int q = 0; q < ins[k].n; q++) most = std::max(most, by[ins[k].first + q]); whole[k] = most <= k; } }
     // ---- places; a conditional branch reaches 32 KB, the ones that no longer do become two
     for (bool more = true; more;) {
         more = false; u32 h = 0; for (auto& n : ins) { n.host = h; h += 4 * (n.n + (n.wide ? 2 : 0)); }
         for (auto& n : ins) if (!n.wide) for (int q = 0; q < n.n; q++) { Op& o = ops[n.first + q]; if (o.kind == 2) { int d = int(ins[at(o.to)].host) - int(n.host + 4 * q); if (d > 32764 || d < -32768) n.wide = more = true; } }
     }
     for (auto& n : ins) for (int q = 0; q < n.n; q++) {
-        Op o = ops[n.first + q]; u32 here = u32(out.size()) * 4;
+        Op o = ops[n.first + q]; u32 here = u32(out.size()) * 4; from.resize(out.size() + (o.kind == 2 && n.wide ? 3 : 1), by[n.first + q]);
         if (!o.kind) out.push_back(o.w);
         else if (o.kind == 1) out.push_back(o.w | (ins[at(o.to)].host - here & 0x03FFFFFCu));
         else if (!n.wide) out.push_back(o.w | (ins[at(o.to)].host - here & 0xFFFCu));

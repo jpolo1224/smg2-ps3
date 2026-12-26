@@ -101,13 +101,16 @@ void ps3_start_shared_block() {
 }
 
 // ---- the graphics FIFO: the game's code writes to s_fifo, which we hand on before anything of ours runs
+static uint64_t s_fed, s_feeds;
 void ps3_drain_fifo() {
     const uint32_t base = uint32_t(uintptr_t(s_fifo)), n = at(FIFO) - base;
     if (!n) return;
     if (n > FIFO_SIZE) ps3_fatal("the game wrote %u bytes of graphics at once", unsigned(n));
     at(FIFO) = base;
-    gx::feed(s_fifo, n);
+    const uint64_t t = ticks(); gx::feed(s_fifo, n); s_fed += ticks() - t; s_feeds++;
 }
+uint64_t ps3_fed_ticks() { return s_fed; }
+uint64_t ps3_feeds() { return s_feeds; }
 
 // ---- the game calls one of our functions
 // only in a program made with LIFT_COUNT=1 (tools/lift): how much the game's code does, where, and what its calls to ours cost

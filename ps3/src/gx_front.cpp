@@ -16,7 +16,7 @@
 #include <unistd.h>
 uint32_t hw_blocks_lost();                // hw.cpp
 
-uint64_t kernel_idle(), dsp_frames();
+uint64_t kernel_idle(), dsp_frames(), dsp_ticks(), ps3_fed_ticks(), ps3_feeds();
 void ps3_free_memory(unsigned* system, unsigned* own);
 extern "C" int g_pixel_report, g_job_record, g_kept_forget; extern "C" uint32_t g_narrow_pictures, g_narrow_changes; extern "C" volatile int rsx_hold_flips; extern "C" volatile uint32_t g_flips_lost; extern "C" uint64_t g_rsx_behind_ticks; extern "C" uint32_t g_rsx_behind_count, g_rsx_behind_long;
 extern "C" {
@@ -485,6 +485,8 @@ void housekeeping() {
     {
         static uint64_t idle, time; const uint64_t i = kernel_idle(); static uint64_t sounds; const uint64_t f = dsp_frames();
         if (time) ps3_log("[gx] the game's side: %.0f%% of the time at work, %.1f blocks of sound a second, %u lost so far\n", 100.0 - 100.0 * double(i - idle) / double(t - time), double(f - sounds) * 79800000.0 / double(t - time), unsigned(hw_blocks_lost()));
+        { static uint64_t w[4]; const uint64_t v[4] = {dsp_ticks(), ps3_fed_ticks(), ps3_feeds(), frames}; const double p = double(v[3] - w[3]);
+          if (time && p > 0) ps3_log("[gx] of it, a picture: %.2f ms for the sound, %.2f ms to hand over the graphics in %.0f pieces; the rest is the game's own code\n", double(v[0] - w[0]) / 79800.0 / p, double(v[1] - w[1]) / 79800.0 / p, double(v[2] - w[2]) / p); std::memcpy(w, v, sizeof w); }
         idle = i; time = t; sounds = f;
     }
     { static uint64_t left; if (s_skip.count != left) ps3_log("[gx] %llu pictures left out to keep the game at its speed\n", (unsigned long long)(s_skip.count - left)); left = s_skip.count; }
