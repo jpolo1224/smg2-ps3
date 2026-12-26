@@ -35,7 +35,7 @@ struct GxSink {  // the same table as in ps3/gx/src/platform/ps3/renderer_glue.c
     void (*draw_run)(void*, unsigned, const uint8_t*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 };
 static_assert(sizeof(GxSink) == 11 * sizeof(void*));
-const GxSink* mkw_renderer_sink(void);
+const GxSink* mkw_renderer_sink(void); const uint32_t* mkw_renderer_bp(void); uint32_t dirty_seq(void); int dirty_since(uint32_t, uint32_t, uint32_t);
 int mkw_renderer_stats(char*, unsigned);
 uint64_t mkw_renderer_frames(void);
 void dirty_mark(uint32_t, uint32_t);
@@ -125,7 +125,7 @@ void toList(const uint8_t* p, uint32_t n) {
         const uint32_t base = reg<uint32_t>(PI_BASE) & 0x1FFFFFE0u, end = reg<uint32_t>(PI_END) & 0x1FFFFFE0u, raw = reg<uint32_t>(PI_WPTR);
         uint32_t w = raw & 0x1FFFFFE0u, wrap = raw & 0x20000000u;
         if (end <= base) continue;  // no place to write to yet
-        if (inRam(w | 0x80000000u, 32)) std::memcpy(reinterpret_cast<void*>(uintptr_t(w | 0x80000000u)), s_burst, 32);
+        if (inRam(w | 0x80000000u, 32)) { std::memcpy(reinterpret_cast<void*>(uintptr_t(w | 0x80000000u)), s_burst, 32); dirty_mark(w | 0x80000000u, 32); }
         w += 32; if (w >= end) { w = base; wrap = 0x20000000u; }
         setReg<uint32_t>(PI_WPTR, w | wrap);
     }
@@ -162,11 +162,11 @@ uint32_t vertexSize(unsigned vat) {  // one byte off here and every command afte
 void loadCp(uint8_t r, uint32_t v) {
     const unsigned n = r & 15;
     switch (r & 0xF0) {
-        case 0x50: s_vcdLo = v; s_sizeKnown = 0; break;
-        case 0x60: s_vcdHi = v; s_sizeKnown = 0; break;
-        case 0x70: if (n < 8) { s_vatA[n] = v; s_sizeKnown &= ~(1u << n); } break;
-        case 0x80: if (n < 8) { s_vatB[n] = v; s_sizeKnown &= ~(1u << n); } break;
-        case 0x90: if (n < 8) { s_vatC[n] = v; s_sizeKnown &= ~(1u << n); } break;
+        case 0x50: if (s_vcdLo != v) { s_vcdLo = v; s_sizeKnown = 0; } break;
+        case 0x60: if (s_vcdHi != v) { s_vcdHi = v; s_sizeKnown = 0; } break;
+        case 0x70: if (n < 8 && s_vatA[n] != v) { s_vatA[n] = v; s_sizeKnown &= ~(1u << n); } break;
+        case 0x80: if (n < 8 && s_vatB[n] != v) { s_vatB[n] = v; s_sizeKnown &= ~(1u << n); } break;
+        case 0x90: if (n < 8 && s_vatC[n] != v) { s_vatC[n] = v; s_sizeKnown &= ~(1u << n); } break;
     }
     s_sink->load_cp(s_sink->ctx, r, v);
 }
@@ -197,7 +197,9 @@ void skipCopy(uint32_t w) {
     for (const uint32_t v : {b[0x49 - 0x49], b[0x4A - 0x49], b[0x4B - 0x49], b[0x4D - 0x49], w}) s_skip.hash = (s_skip.hash ^ v) * 16777619u;
     s_skip.copies++;
 }
+extern uint32_t s_picture;
 void skipPicture() {
+    s_picture++;
     // for trying this out where everything is fast: the file holds how many milliseconds each picture shall take longer
     // (tenths of them), and the second number how many more the game itself takes
     static bool asked = false;
@@ -273,6 +275,18 @@ void lost(const uint8_t* start, const uint8_t* p, const uint8_t* end, bool list)
     for (; q < end && q < p + 64; q += 32) { char line[72]; unsigned k = 0; for (unsigned i = 0; i < 32 && q + i < end; i++) k += unsigned(snprintf(line + k, 4, "%02x", q[i])); ps3_log("[gx]   %p %s\n", (const void*)q, line); }
 }
 
+// A pixel register that holds this already: nothing to do, unless it is one that acts, or a mask waits for the next write
+const uint32_t* s_bpNow = nullptr; uint64_t s_bpAll, s_bpSame;
+struct Acts { bool at[256] = {}; constexpr Acts() { for (int i : {0x45, 0x47, 0x48, 0x52, 0x64, 0x65, 0x66, 0x67, 0x68, 0xFE}) at[i] = true; } };
+constexpr Acts s_acts;
+inline bool sameBp(uint32_t w) { return s_bpNow[w >> 24] == (w & 0xFFFFFF) && s_bpNow[0xFE] == 0xFFFFFF && !s_acts.at[w >> 24]; }
+
+// Where the strips of a shape in a display list end. To find that, the head of every strip has to be looked at, and on a PS3
+// each lies in a line of memory of its own. So it is kept until the list's memory changes; the head of
+// the last strip, next to what is read afterwards anyway, is compared as well, and now and then all is read again.
+struct Kept { uint32_t at, limit, bytes, prims, corners, index, seq, made, last, word; uint16_t size; uint8_t vat, op; };
+constexpr uint32_t KEPT = 4096; Kept s_kept[KEPT]; uint32_t s_picture = 0; uint64_t s_keptHits, s_keptMade, s_keptWrong;
+
 // Reads whole commands; what is left of one that has not arrived in full waits for the next turn.
 size_t parse(const uint8_t* const start, size_t n, bool list) {
     const uint8_t *p = start, *const end = start + n;
@@ -288,13 +302,25 @@ size_t parse(const uint8_t* const start, size_t n, bool list) {
             if (!size && count) { lost(start, p, end, list); s_unknown++; p += 3; continue; }
             if (have < total) break;
             if (list && count && joinable(op)) {  // the strips of one shape go over together
-                const uint8_t *q = p + total, *stop = q; uint32_t prims = 1, corners = count, index = indices(op, count);
-                for (;;) {
-                    while (q < end && !*q) q++;
-                    if (end - q < 3 || *q < 0x80 || *q >= 0xC0 || (*q & 7) != vat || !joinable(*q)) break;
-                    const uint32_t c2 = rd<uint16_t>(q + 1), i2 = indices(*q, c2); const size_t t2 = 3 + size_t(c2) * size;
-                    if (size_t(end - q) < t2 || corners + c2 > 4096 || index + i2 > 8192 || size_t(q + t2 - p) > 60u * 1024 || prims >= 4096) break;
-                    q += t2; stop = q; prims++; corners += c2; index += i2;
+                const uint32_t where = uint32_t(uintptr_t(p)), limit = uint32_t(end - p), now = dirty_seq();
+                Kept& e = s_kept[(where >> 5) * 2654435761u >> 20];
+                const bool known = e.at == where && e.limit == limit && e.size == size && e.vat == vat && e.op == op;
+                bool right = known && s_picture - e.made < 256 + (where >> 5 & 63);
+                if (right && e.seq != now) { if (dirty_since(where, e.bytes, e.seq)) right = false; else e.seq = now; }
+                if (right && rd<uint32_t>(p + e.last) != e.word) { right = false; s_keptWrong++; }
+                const uint8_t* stop; uint32_t prims, corners, index;
+                if (right) { stop = p + e.bytes; prims = e.prims; corners = e.corners; index = e.index; s_keptHits++; }
+                else {
+                    const uint8_t *q = stop = p + total, *head = p; prims = 1; corners = count; index = indices(op, count);
+                    for (;;) {
+                        while (q < end && !*q) q++;
+                        if (end - q < 3 || *q < 0x80 || *q >= 0xC0 || (*q & 7) != vat || !joinable(*q)) break;
+                        const uint32_t c2 = rd<uint16_t>(q + 1), i2 = indices(*q, c2); const size_t t2 = 3 + size_t(c2) * size;
+                        if (size_t(end - q) < t2 || corners + c2 > 4096 || index + i2 > 8192 || size_t(q + t2 - p) > 60u * 1024 || prims >= 4096) break;
+                        head = q; q += t2; stop = q; prims++; corners += c2; index += i2;
+                    }
+                    if (known && s_picture - e.made >= 256 && e.bytes != uint32_t(stop - p)) s_keptWrong++;  // changed, and nobody said so
+                    e = {where, limit, uint32_t(stop - p), prims, corners, index, now, s_picture, uint32_t(head - p), size >= 1 ? rd<uint32_t>(head) : 0, uint16_t(size), uint8_t(vat), op}; s_keptMade++;
                 }
                 if (prims > 1) { if (!s_skip.now) s_sink->draw_run(s_sink->ctx, vat, p, uint32_t(stop - p), prims, corners, index, size); s_draws += prims; p = stop; continue; }
             }
@@ -334,7 +360,15 @@ size_t parse(const uint8_t* const start, size_t n, bool list) {
                 parse(reinterpret_cast<const uint8_t*>(uintptr_t(a)), size, true);
                 continue;
             }
-            case 0x61: if (have < 5) goto out; saw(p, op, p[1], 1, rd<uint32_t>(p + 1)); loadBp(rd<uint32_t>(p + 1)); p += 5; continue;
+            case 0x61: if (have < 5) goto out;
+                if (s_bpNow && !SEES) {
+                    const uint8_t* const from = p;
+                    while (end - p >= 5 && *p == 0x61 && sameBp(rd<uint32_t>(p + 1))) p += 5;
+                    s_bpSame += unsigned(p - from) / 5;
+                    if (p != from) continue;
+                    s_bpAll++;
+                }
+ saw(p, op, p[1], 1, rd<uint32_t>(p + 1)); loadBp(rd<uint32_t>(p + 1)); p += 5; continue;
             default:
                 lost(start, p, end, list);
                 if (s_unknown++ < 8) ps3_log("[gx] unknown command %02x %s, after %llu drawn\n", op, list ? "in a display list" : "in the stream", (unsigned long long)s_draws);
@@ -407,6 +441,9 @@ void housekeeping() {
         { static uint64_t w[8]; const uint64_t v[8] = {g_small_begun, g_small_joined, g_small_cut[0], g_small_cut[1], g_small_cut[2], g_small_cut[3], g_small_cut[4], 0}; double d[8]; for (unsigned i = 0; i < 8; i++) { d[i] = n ? double(v[i] - w[i]) / double(n) : 0.0; w[i] = v[i]; }
           ps3_log("[gx] small shapes a picture: %.0f begin a draw, %.0f join it; what follows does not join for its colours or textures %.0f, matrices %.0f, format %.0f, size %.0f, else %.0f\n", d[0], d[1], d[2], d[3], d[4], d[5], d[6]); }
         { static uint64_t built, again; ps3_log("[gx] programs made: %llu, of them %llu the same as an earlier one in other colours\n", (unsigned long long)(g_sg_count - built), (unsigned long long)(g_fp_recolored - again)); built = g_sg_count; again = g_fp_recolored; }
+        { static uint64_t w[5]; const uint64_t q[5] = {s_keptHits, s_keptMade, s_keptWrong, s_bpSame, s_bpAll}; if (n0 && n)
+            ps3_log("[gx] ends of shapes a picture: %.0f known, %.1f looked for; %llu had changed unsaid; pixel registers: %.0f that hold it already, %.0f others\n", double(q[0] - w[0]) / double(n), double(q[1] - w[1]) / double(n), (unsigned long long)(q[2] - w[2]), double(q[3] - w[3]) / double(n), double(q[4] - w[4]) / double(n));
+          std::memcpy(w, q, sizeof w); }
         if (n0 && n) { char why[500]; gx_render_why(why, sizeof why, double(n)); ps3_log("[gx] converted a picture: %s\n", why); }
         if (n0 && n) ps3_log("[gx] shapes a picture: %.0f drawn as they were, %.0f converted jobs; in ten seconds %llu newly kept, %llu had changed; %u KB kept, begun again %llu times\n",
             double(k[0] - kept[0]) / double(n), double(k[3] - kept[3]) / double(n), (unsigned long long)(k[1] - kept[1]), (unsigned long long)(k[2] - kept[2]), g_keep_used >> 10, (unsigned long long)g_kept_full);
@@ -443,7 +480,7 @@ void housekeeping() {
 }
 void* thread(void*) {
     log_init();
-    s_sink->start(s_sink->ctx);
+    s_sink->start(s_sink->ctx); s_bpNow = mkw_renderer_bp();
     sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, systemEvent, nullptr);
     uint64_t at = 0;
     for (;;) {

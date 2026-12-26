@@ -316,6 +316,22 @@ void gx_state_load_cp(GXState *g, u8 reg, u32 value)
     GXCPRegs *cp = &g->parser.cp;
     unsigned n = reg & 0x0Fu;
 
+    {   /* What is there already changes nothing: small shapes go on sharing a draw */
+        const u32 *was = NULL;
+        switch (reg & 0xF0u) {
+        case CP_REG_MATINDEX_A:  was = &cp->matindex_a; break;
+        case CP_REG_MATINDEX_B:  was = &cp->matindex_b; break;
+        case CP_REG_VCD_LO:      was = &cp->vcd_lo; break;
+        case CP_REG_VCD_HI:      was = &cp->vcd_hi; break;
+        case CP_REG_VAT_A:       if (n < GX_NUM_VAT) was = &cp->vat_a[n]; break;
+        case CP_REG_VAT_B:       if (n < GX_NUM_VAT) was = &cp->vat_b[n]; break;
+        case CP_REG_VAT_C:       if (n < GX_NUM_VAT) was = &cp->vat_c[n]; break;
+        case CP_REG_ARRAY_BASE:  was = &cp->array_base[n]; break;
+        case CP_REG_ARRAY_STRIDE:was = &cp->array_stride[n]; break;
+        default: break;
+        }
+        if (was && *was == value) return;
+    }
     g_cp_generation++;
 
     switch (reg & 0xF0u) {

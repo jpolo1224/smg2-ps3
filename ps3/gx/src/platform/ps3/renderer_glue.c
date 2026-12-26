@@ -668,6 +668,9 @@ static const struct GxSink s_sink = {
     sink_draw_run,
 };
 
+/* The pixel registers as they are, for the reader of the commands: most writes change nothing. */
+const u32 *mkw_renderer_bp(void) { return gx_state()->bp.raw; }
+
 const struct GxSink *mkw_renderer_sink(void)
 {
     return &s_sink;
