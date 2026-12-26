@@ -7,6 +7,7 @@
 #ifndef DAC_HOST
 #include "dac_memory.h"
 #endif
+#include "dac_vec.h"
 #include <algorithm>
 #include <cstring>
 
@@ -40,20 +41,22 @@ struct Voice {
 };
 
 uint32_t s_left, s_right, s_voices, s_samples, s_reverbs; uint16_t s_volume; bool s_prepared;
-int16_t s_sine[0x80], s_patterns[0x100], s_taps[0x100], s_afc[0x20], s_reverbLast[4][8]; uint16_t s_reverbAt[4];
+int16_t s_sine[0x80], s_patterns[0x100], s_taps[0x100] __attribute__((aligned(16))), s_afc[0x20], s_reverbLast[4][8]; uint16_t s_reverbAt[4];
 
 void said(uint32_t what, uint32_t which) {
     static uint32_t seen[32]; static unsigned n; const uint32_t k = what << 16 | which;
     for (unsigned i = 0; i < n; i++) if (seen[i] == k) return;
     if (n < 32) { seen[n++] = k; dac_log(what, which); }
 }
+// The buffers, `in` and what is added lie at multiples of 16 bytes, and all of them are a whole number of eights long.
 void ramp(Buffer& to, const Buffer& from, int32_t v, int32_t step) {
     if (!v && !step) return;
-    if (!step) { const int32_t h = v >> 16; for (int i = 0; i < FRAME; i++) to[i] = sat(to[i] + (h * from[i] >> 16)); return; }
-    for (int i = 0; i < FRAME; i++) { to[i] = sat(to[i] + ((v >> 16) * from[i] >> 16)); v = int32_t(uint32_t(v) + uint32_t(step)); }
+    if (!step) { const V16 h = v_all(int16_t(v >> 16)); for (int i = 0; i < FRAME; i += 8) v_st(v_adds(v_ld(to + i), v_mulhi(v_ld(from + i), h)), to + i); return; }
+    V32 a = v_line(v, step), b = v_line(int32_t(uint32_t(v) + uint32_t(step) * 4), step); const V32 on = v_all32(int32_t(uint32_t(step) * 8));
+    for (int i = 0; i < FRAME; i += 8) { v_st(v_adds(v_ld(to + i), v_mulhi(v_ld(from + i), v_highs(a, b))), to + i); a = v_addw(a, on); b = v_addw(b, on); }
 }
-void add(int16_t* to, const int16_t* from, int n, int16_t v) { for (int i = 0; i < n; i++) to[i] = sat(to[i] + int32_t(sat(from[i] * v >> 15))); }
-void scale(Buffer& b, uint16_t v, int whole) { for (int i = 0; i < FRAME; i++) b[i] = sat(int32_t(uint32_t(int32_t(b[i])) * v) >> (16 - whole)); }
+void add(int16_t* to, const int16_t* from, int n, int16_t v) { const V16 h = v_all(v); for (int i = 0; i < n; i += 8) v_st(v_adds(v_ld(to + i), v_mul15(v_ld(from + i), h)), to + i); }
+void scale(Buffer& b, uint16_t v, int whole) { for (int i = 0; i < FRAME; i += 8) v_st(v_scale(v_ld(b + i), v, 16 - whole), b + i); }
 
 // ---- the reverb: four rings in the game's memory
 void reverb(bool after) {
@@ -62,10 +65,11 @@ void reverb(bool after) {
         uint16_t p[16]; if (!dac_read(s_reverbs + 32 * k, p, 16) || !p[0]) continue;
         const uint32_t block = s_reverbAt[k], at = (uint32_t(p[2]) << 16 | p[3]) + block * FRAME * 2; Buffer& own = s_buf[REVERBS[k]];
         if (after) { dac_write(at, reinterpret_cast<uint16_t*>(own), FRAME); s_reverbAt[k] = p[1] ? uint16_t((block + 1) % p[1]) : 0; continue; }
-        int16_t b[FRAME + 8]; std::memcpy(b, s_reverbLast[k], 16);
+        int16_t b[FRAME + 8] __attribute__((aligned(16))), to8[8] __attribute__((aligned(16))); std::memcpy(b, s_reverbLast[k], 16);
         if (!dac_read(at, reinterpret_cast<uint16_t*>(b + 8), FRAME)) std::memset(b + 8, 0, FRAME * 2);
         std::memcpy(s_reverbLast[k], b + FRAME, 16);
-        const auto filter = [&] { for (int i = 0; i < FRAME; i++) { int64_t t = 0; for (int j = 0; j < 8; j++) t += b[i + j] * int16_t(p[8 + j]); b[i] = sat(t >> 15); } };
+        // a place in b is written once nobody reads it any more: the eight before the next eight are done
+        const auto filter = [&] { std::memcpy(to8, p + 8, 16); const V16 c = v_ld(to8); for (int i = 0; i < FRAME; i += 8) { int16_t o[8] __attribute__((aligned(16))); v_fir15(b + i, c, o); v_st(v_ld(o), b + i); } };
         if (p[0] & 1) filter();
         for (int d = 0; d < 2; d++) {
             const uint32_t id = p[4 + 2 * d]; if (!id) continue;
@@ -105,11 +109,11 @@ void decode(Voice& v, int16_t* out, int blocks) {
     int32_t y1 = v.s(AFC_Y1), y2 = v.s(AFC_Y2);
     for (; blocks; blocks--) {
         if (!there) p = none;
-        const int head = *p++, scale = int16_t(1u << (head >> 4)), c1 = s_afc[2 * (head & 15)], c2 = s_afc[2 * (head & 15) + 1];
+        const int head = *p++; const int32_t scale = int16_t(1u << (head >> 4)), c1 = s_afc[2 * (head & 15)], c2 = s_afc[2 * (head & 15) + 1];
         for (int i = 0; i < 16; i++) {
             const int n = size == 9 ? int16_t(uint16_t((i & 1 ? p[i >> 1] : p[i >> 1] >> 4) << 12)) >> 1 : int16_t(uint16_t((p[i >> 2] >> (6 - 2 * (i & 3))) << 14)) >> 1;
-            const int16_t y = sat((int64_t(scale) * n + int64_t(y1) * c1 + int64_t(y2) * c2) >> 11);
-            *out++ = y; y2 = y1; y1 = y;
+            int64_t t = (int64_t(scale * n) + y1 * c1 + y2 * c2) >> 11; if (uint64_t(t + 32768) > 65535) t = t < 0 ? -32768 : 32767; const int32_t y = int32_t(t);
+            *out++ = int16_t(y); y2 = y1; y1 = y;
         }
         p += size - 1;
     }
@@ -174,16 +178,17 @@ void streamed(Voice& v, int16_t* to, uint32_t want) {
 void resample(Voice& v, const int16_t* raw, Buffer& out) {
     const uint32_t ratio = v.w[RATIO]; uint32_t pos = v.w[FRACTION];
     if (ratio >> 12 >= 4) for (int i = 0; i < FRAME; i++) { pos += ratio; out[i] = raw[pos >> 12]; }
-    else for (int i = 0; i < FRAME; i++, pos += ratio) {
-        const int16_t *c = s_taps + ((pos & 0xFFF) >> 6) * 4, *r = raw + (pos >> 12);
-        out[i] = sat((int64_t(c[0] * r[0]) + c[1] * r[1] + c[2] * r[2] + c[3] * r[3]) >> 15);
+    else for (int i = 0; i < FRAME; i += 8) {
+        const int16_t *c[8], *r[8];
+        for (int k = 0; k < 8; k++, pos += ratio) { c[k] = s_taps + ((pos & 0xFFF) >> 6) * 4; r[k] = raw + (pos >> 12); }
+        v_dots15(r, c, out + i);
     }
     std::memcpy(v.w + HISTORY, raw + (pos >> 12), 8); v.w[CONSTANT_IS] = uint16_t(out[FRAME - 1]); v.w[FRACTION] = uint16_t(pos & 0xFFF);
 }
 void samples(Voice& v, Buffer& out) {
     if (v.w[CONSTANT]) { for (int16_t& o : out) o = v.s(CONSTANT_IS); return; }
     const uint32_t ratio = v.w[RATIO], source = v.w[SOURCE], want = (v.w[FRACTION] + FRAME * ratio) >> 12;
-    int16_t raw[4 + RAW]; std::memcpy(raw, v.w + HISTORY, 8);
+    int16_t raw[4 + RAW + 8] __attribute__((aligned(16))); std::memcpy(raw, v.w + HISTORY, 8);
     int pattern = -1; bool bent = false;
     switch (source) {
         case 0: case 3: {
@@ -236,7 +241,7 @@ void mix(Voice& v, const Buffer& in) {
 void voice(uint32_t n) {
     const uint32_t at = s_voices + n * WORDS * 2; Voice v;
     uint16_t on[2]; if (!dac_read(at, on, 2) || !on[0] || on[1] || !dac_read(at, v.w, WORDS)) return;
-    Buffer in; samples(v, in);
+    Buffer in __attribute__((aligned(16))); samples(v, in);
     if (const int32_t k = v.w[LP]) {
         int32_t y1 = v.w[RESET] ? 0 : v.s(LP_Y1), x1 = v.w[RESET] ? 0 : v.s(LP_X1);
         for (int16_t& s : in) { const int32_t x = s; s = sat((int64_t(x - x1) * k >> 7) + y1); y1 = s; x1 = x; }
