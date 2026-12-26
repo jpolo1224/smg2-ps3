@@ -184,4 +184,14 @@ u32 tev_texcoord_mask(const BPState *bp);
  * field included that does not affect codegen just costs a recompile. */
 u64 tev_state_hash(const BPState *bp);
 
+/* Hundreds of sparkles in a row may differ in nothing but colour register c0,
+ * which fades each of them, and which is a number in the pixel program. For
+ * shapes placed on the PPE (gx_render.c, small_put) it goes with the corners
+ * instead, in a texture coordinate nobody else uses: one program and one draw
+ * for them all. Only values of 0..255, where the 8 bits a corner has are exact. */
+#define TEV_CARRY_COORD 6
+extern unsigned g_tev_carry;    /* set before a program is asked for; part of its key */
+int tev_can_carry(const BPState *bp);                   /* the program reads c0 and the coordinate is free */
+int tev_carried_value(const BPState *bp, u32 *rgba);    /* 0: c0 is out of range */
+
 #endif /* DOLPHIN_VIDEO_RSX_TEV_PROGRAM_H */

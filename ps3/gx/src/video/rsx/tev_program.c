@@ -1185,6 +1185,30 @@ u32 tev_texcoord_mask(const BPState *bp)
 
 /* ------------------------------------------------------------------ */
 
+/* Colour register c0 with the corners instead of in the program (tev_program.h). */
+unsigned g_tev_carry;
+static unsigned tev_colors_read(const BPState *bp, unsigned stages);
+
+int tev_carried_value(const BPState *bp, u32 *rgba)
+{
+    const float *v = bp->tev_reg[1];
+    u32 r = 0;
+    unsigned c;
+    for (c = 0; c < 4u; c++) {
+        if (!(v[c] >= 0.0f && v[c] <= 1.0f)) return 0;
+        r = r << 8 | (u32)(v[c] * 255.0f + 0.5f);
+    }
+    *rgba = r;
+    return 1;
+}
+
+int tev_can_carry(const BPState *bp)
+{
+    const unsigned stages = bp_tev_stage_count(bp);
+    return bp->genmode.num_texgens <= TEV_CARRY_COORD && (tev_colors_read(bp, stages) & 0x22u) &&
+           !(tev_texcoord_mask(bp) >> TEV_CARRY_COORD & 1u);
+}
+
 int tev_generate(const BPState *bp, FPEmitter *e, TevProgramInfo *info)
 {
     unsigned stages = bp_tev_stage_count(bp);
@@ -1200,6 +1224,7 @@ int tev_generate(const BPState *bp, FPEmitter *e, TevProgramInfo *info)
         rgb_r[i] = range_rgb(bp->tev_reg[i]);
         al_r[i] = range_of(bp->tev_reg[i][3], bp->tev_reg[i][3]);
     }
+    if (g_tev_carry) rgb_r[1] = al_r[1] = range_of(0.0f, 1.0f);
 
     if (info)
         memset(info, 0, sizeof *info);
@@ -1217,6 +1242,11 @@ int tev_generate(const BPState *bp, FPEmitter *e, TevProgramInfo *info)
         static const unsigned reg_for[4] = {
             TEV_REG_PREV, TEV_REG_C0, TEV_REG_C1, TEV_REG_C2
         };
+        if (i == 1u && g_tev_carry) {
+            fp_emit(e, FP_OP_MOV, reg_for[i], FP_MASK_ALL, FP_PREC_FP32, 0,
+                    fp_input(FP_IN_TEX(TEV_CARRY_COORD)), fp_none(), fp_none());
+            continue;
+        }
         fp_emit(e, FP_OP_MOV, reg_for[i], FP_MASK_ALL, FP_PREC_FP32, 0,
                 fp_imm(bp->tev_reg[i][0], bp->tev_reg[i][1],
                        bp->tev_reg[i][2], bp->tev_reg[i][3]),
@@ -1568,6 +1598,7 @@ u64 tev_state_hash(const BPState *bp)
     MIX(g_tev_intensity_maps);
     MIX(g_tev_proj_coords);
     MIX(g_tev_show_mode);
+    MIX(g_tev_carry);
     {   unsigned k9;
         MIX(tev_writes_const_alpha(bp, &k9) ? 0x100u | k9 : 0u);
     }
@@ -1651,7 +1682,7 @@ u64 tev_state_hash(const BPState *bp)
     /* The colours are literals in the program, so those it reads are part of
      * what it is. */
     {
-        const unsigned read = tev_colors_read(bp, stages);
+        const unsigned read = tev_colors_read(bp, stages) & (g_tev_carry ? ~0x22u : ~0u);
         union { float f; u32 u; } cv;
         unsigned r, c;
         for (r = 0; r < 4; r++) {

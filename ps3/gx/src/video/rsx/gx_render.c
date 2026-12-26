@@ -2839,7 +2839,7 @@ static FpEntry *fragment_program_for_state(const GXState *g, u32 clock)
      * undeclared coordinate interpolates only its first two components,
      * which is how the fog coordinate would arrive frozen. */
     if (rsx_fp_create(&e->fp, fp_code, fe.used, tinfo.temps_used,
-                      tev_texcoord_mask(&g->bp)) != 0)
+                      tev_texcoord_mask(&g->bp) | (g_tev_carry ? 1u << TEV_CARRY_COORD : 0u)) != 0)
         return NULL;
     g_sg_ticks[3] += prof_tb() - t2;         /* upload */
     e->key = key;
@@ -3042,14 +3042,15 @@ static ShaderEntry *shaders_for_state_impl(const GXState *g)
      * do change the program) are compared too. */
     {
         extern unsigned g_tev_intensity_maps;
-        static unsigned last_imaps;
+        static unsigned last_imaps, last_carry;
         if (pair_valid && last_prog == g_prog_generation &&
-            last_imaps == g_tev_intensity_maps) {
+            last_imaps == g_tev_intensity_maps && last_carry == g_tev_carry) {
             g_gx_render.program_hits++;
             return &pair;
         }
         last_prog = g_prog_generation;
         last_imaps = g_tev_intensity_maps;
+        last_carry = g_tev_carry;
         pair_valid = 0;
     }
 
@@ -3855,7 +3856,8 @@ static struct {
     int open;
     int spu;                    /* vertices in the SPU arena (main memory)  */
     int small;                  /* and put in their place here (small_put)  */
-    u32 xf_rest;                /* XF but for the matrices that place it    */
+    int carry;                  /* with colour register c0 in the corners   */
+    u32 xf_rest, bp_rest;       /* XF but for the matrices that place it, BP but for c0 */
     GXPrimitive prim;           /* the first primitive, while it is alone   */
     u16 first_n;                /* its vertex count                         */
     u32 nidx;                   /* indices so far; 0 = still one plain draw */
@@ -4007,7 +4009,7 @@ static int small_format(const GXState *g, unsigned vat, u32 addr, u32 vsize)
 }
 
 /* Puts n corners where position matrix pn has them. */
-static int small_put(const GXState *g, u32 addr, u32 n, u32 vsize, RenderVertex *out)
+static int small_put(const GXState *g, u32 addr, u32 n, u32 vsize, u32 carried, RenderVertex *out)
 {
     static const vector unsigned char pick[7] = {
         {16,16,16,0, 16,16,16,1, 16,16,16,2, 16,16,16,16},      /* u8  */
@@ -4025,8 +4027,10 @@ static int small_put(const GXState *g, u32 addr, u32 n, u32 vsize, RenderVertex 
     const vector float a0 = vec_mergeh(r0, r2), a1 = vec_mergeh(r1, zero), b0 = vec_mergel(r0, r2), b1 = vec_mergel(r1, zero);
     const vector float c0 = vec_mergeh(a0, a1), c1 = vec_mergel(a0, a1), c2 = vec_mergeh(b0, b1), c3 = vec_mergel(b0, b1);
     const u8 *p = (const u8 *)mem_ptr(addr);
+    union { u32 u[4]; vector float v; } behind;         /* no normal, and the colour that goes along */
     u32 i, k;
     if (!p) return 0;
+    behind.u[0] = behind.u[1] = 0; behind.u[2] = 0x3F800000u; behind.u[3] = carried;
     for (i = 0; i < n; i++, p += vsize) {
         vector float at = zero, tex[4] = { zero, zero, zero, zero };
         vector unsigned int col = (vector unsigned int){0u, 0u, 0u, ~0u};
@@ -4048,7 +4052,7 @@ static int small_put(const GXState *g, u32 addr, u32 n, u32 vsize, RenderVertex 
         }
         at = vec_madd(vec_splat(at, 0), c0, vec_madd(vec_splat(at, 1), c1, vec_madd(vec_splat(at, 2), c2, c3)));
         vec_st(vec_sel(at, (vector float)col, last), 0, (f32 *)&out[i]);
-        vec_st((vector float){0.0f, 0.0f, 1.0f, 0.0f}, 16, (f32 *)&out[i]);
+        vec_st(behind.v, 16, (f32 *)&out[i]);
         vec_st(vec_perm(tex[0], tex[1], pair), 32, (f32 *)&out[i]);
         vec_st(vec_perm(tex[2], tex[3], pair), 48, (f32 *)&out[i]);
     }
@@ -4091,6 +4095,8 @@ static void batch_open(const GXState *g, GXPrimitive prim, unsigned vat,
 {
     extern u32 g_bp_generation, g_xf_generation, g_cp_generation, g_xf_rest_generation;
     s_batch.small       = small;
+    s_batch.carry       = small && g_tev_carry;
+    { extern u32 g_bp_rest_generation; s_batch.bp_rest = g_bp_rest_generation; }
     s_batch.xf_rest     = g_xf_rest_generation;
     s_batch.open        = 1;
     s_batch.spu         = spu;
@@ -4116,14 +4122,16 @@ static int batch_append(const GXState *g, GXPrimitive prim, unsigned vat,
     extern u32 g_bp_generation, g_xf_generation, g_cp_generation;
     extern u32 g_draw_win_max, g_draw_minverts;
     u8 key[9];
-    u32 first, need;
+    u32 first, need, carried = 0;
 
     if (!s_batch.open)
         return 0;
     if (s_batch.small) {
         /* The matrix that places it may be another one. */
         extern u32 g_xf_rest_generation;
-        const int why = s_batch.bp_gen != g_bp_generation ? 0 : s_batch.xf_rest != g_xf_rest_generation ? 1 : s_batch.cp_gen != g_cp_generation || s_batch.vat != vat ? 2
+        extern u32 g_bp_rest_generation;
+        const int other = s_batch.carry ? s_batch.bp_rest != g_bp_rest_generation || !tev_carried_value(&g->bp, &carried) : s_batch.bp_gen != g_bp_generation;
+        const int why = other ? 0 : s_batch.xf_rest != g_xf_rest_generation ? 1 : s_batch.cp_gen != g_cp_generation || s_batch.vat != vat ? 2
                       : n > SMALL_CORNERS ? 3 : s_batch.epoch != s_const_epoch || !batch_joinable(prim) ? 4 : -1;
         if (why >= 0) { g_small_cut[why]++; return 0; }
     } else
@@ -4165,7 +4173,7 @@ static int batch_append(const GXState *g, GXPrimitive prim, unsigned vat,
         if (first + n > 0xFFFFu)
             return 0;
         if (s_batch.small) {
-            if (!small_put(g, data_addr, n, vertex_size, (RenderVertex *)dst)) return 0;
+            if (!small_put(g, data_addr, n, vertex_size, carried, (RenderVertex *)dst)) return 0;
             s_batch.xf_gen = g_xf_generation;
             g_small_joined++;
             goto joined;
@@ -4274,6 +4282,7 @@ static void on_draw_impl(void *ctx, const struct GXState *state, GXPrimitive pri
                          unsigned vat, u16 vertex_count, u32 data_addr,
                          u32 vertex_size)
 {
+    u32 carried = 0;            /* c0 as it goes along with a small shape */
     const GXState *g = state;
     gcmContextData *c = rsx_context();
     ShaderEntry *sh;
@@ -4622,7 +4631,13 @@ extern u32 g_draw_info_idx; extern int g_draw_info_arm; extern u32 g_draw_info_m
             }
         g_tev_intensity_maps = im;
     }
+    g_tev_carry = !s_run.active && vertex_count <= SMALL_CORNERS && batch_joinable(prim) && !g_xf_mirror && g_batch_enable &&
+                  tev_carried_value(&g->bp, &carried) && tev_can_carry(&g->bp) && small_format(g, vat, data_addr, vertex_size);
     sh = shaders_for_state(g);
+    if (sh && g_tev_carry && !small_fits(g, sh->xinfo, prim, vertex_count)) {
+        g_tev_carry = 0;
+        sh = shaders_for_state(g);
+    }
     prof_exit();
     if (!sh)
         return;
@@ -4723,7 +4738,7 @@ extern u32 g_draw_info_idx; extern int g_draw_info_arm; extern u32 g_draw_info_m
         if (vertex_count <= SMALL_CORNERS && small_fits(g, sh->xinfo, prim, vertex_count) && small_format(g, vat, data_addr, vertex_size)) {
             u32 io_off;
             u8 *dst = spu_vtx_reserve(vertex_count, &io_off);
-            if (dst && small_put(g, data_addr, vertex_count, vertex_size, (RenderVertex *)dst)) {
+            if (dst && small_put(g, data_addr, vertex_count, vertex_size, carried, (RenderVertex *)dst)) {
                 posmtx_idx = 0xFFu;
                 spu_draw_io_off = io_off;
                 s_spu_dst = dst;
@@ -4732,6 +4747,7 @@ extern u32 g_draw_info_idx; extern int g_draw_info_arm; extern u32 g_draw_info_m
                 goto decode_done;
             }
         }
+        if (g_tev_carry) return;        /* no memory for four corners: there is none for anything */
         if (spu_vtx_active() && vertex_count > SPU_VTX_MAX_VERTS)
             g_spu_too_big++;
         if (spu_vtx_active()) {
@@ -5149,6 +5165,8 @@ decode_done:
                                          (u32)(n3 * sizeof ((RenderVertex *)0)->tex[0]),
                                          sizeof(RenderVertex), 2,
                                          GCM_VERTEX_DATA_TYPE_F32, loc);
+            rsxBindVertexArrayAttrib(c, ATTR_TEX(TEV_CARRY_COORD), 0, (u32)offsetof(RenderVertex, pad),
+                                     sizeof(RenderVertex), 4, GCM_VERTEX_DATA_TYPE_U8, loc);
             s_vb_loc = loc;
             s_vb_epoch = s_const_epoch;
         }

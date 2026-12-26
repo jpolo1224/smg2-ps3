@@ -21,6 +21,7 @@
  * still works" a check rather than a hope.
  */
 #include "xf_program.h"
+#include "tev_program.h"
 #include "gx_features.h"
 
 #include <string.h>
@@ -901,6 +902,10 @@ int xf_generate(const GXState *g, VPEmitter *e, XFProgramInfo *info)
                            XF_CONST_TEXMTX(n));
     }
 
+    if (g_tev_carry)
+        vp_emit_vec(e, VP_VEC_MOV, VP_OUT_TEX(TEV_CARRY_COORD), 1, VP_MASK_ALL, 0,
+                    vp_input(VP_IN_TEX(TEV_CARRY_COORD)), vp_none(), vp_none());
+
     if (fog_on)
         emit_fog_coord(e, g, mirror);
 
@@ -943,6 +948,7 @@ u64 xf_state_hash(const GXState *g)
 
     #define MIX(v) do { h ^= (u64)(v); h *= 1099511628211ull; } while (0)
     MIX(g_xf_show_mode);
+    MIX(g_tev_carry);
     MIX(g_xf_mirror ? 0x4D4952u : 0u);     /* mirror programs read other rows */
 
     /* Only the shape. The projection and texture matrices live in XF memory and

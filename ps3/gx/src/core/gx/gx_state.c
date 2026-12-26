@@ -190,6 +190,7 @@ static int bp_write_acts(u8 reg)
            reg == BP_TRIGGER_EFB_COPY || (reg >= 0x64u && reg <= 0x68u) || reg == BP_BP_MASK;
 }
 
+u32 g_bp_rest_generation;       /* the same without colour register c0 (tev_program.h, g_tev_carry) */
 u32 g_bp_by[256];               /* which registers changed, for the log */
 
 void gx_state_load_bp(GXState *g, u8 reg, u32 value)
@@ -217,6 +218,7 @@ void gx_state_load_bp(GXState *g, u8 reg, u32 value)
     }
     g_bp_generation++;
     g_bp_by[reg]++;
+    if ((reg != 0xE2u && reg != 0xE3u) || value >> 23 & 1u) g_bp_rest_generation++;
     {
         u32 masked = value & 0x00FFFFFFu;
         if (g->bp.raw[reg] != masked &&
