@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <cstring>
 #ifndef PS3_ID
-#define PS3_ID "STEST0002"
+#define PS3_ID "SMG2PS301"
 #endif
 #define PS3_USRDIR "/dev_hdd0/game/" PS3_ID "/USRDIR"
 void ps3_mark_picture();

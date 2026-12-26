@@ -808,7 +808,7 @@ static void fit_width(void)
     const u32 full = g_rsx.efb_width, took = g_rsx_last_behind, least = g_rsx.height >= 1080u ? 5u : 6u;
 
     if (test < 0) {
-        FILE *f = fopen("/dev_hdd0/game/STEST0002/USRDIR/debug/narrow.txt", "r");
+        FILE *f = fopen("/dev_hdd0/game/SMG2PS301/USRDIR/debug/narrow.txt", "r");
         test = 0;
         if (f) { if (fscanf(f, "%d", &test) != 1 || test < 4 || test > 8) test = 0; fclose(f); }
     }
@@ -935,7 +935,7 @@ int rsx_video_init(void)
          * dolphin-fenceperdraw.txt restores the old behaviour for A/B. */
         LOG_WARN(LOG_RSX, "rsx: no ring-wrap callback to chain; "
                           "relying on the ring-headroom fence instead");
-        {   FILE *ff = fopen("/dev_hdd0/game/STEST0002/USRDIR/debug/dolphin-fenceperdraw.txt", "r");
+        {   FILE *ff = fopen("/dev_hdd0/game/SMG2PS301/USRDIR/debug/dolphin-fenceperdraw.txt", "r");
             if (ff) { fclose(ff); g_spu_fence_per_draw = 1; }
         }
         LOG_INFO(LOG_CORE, "rsx: SPU fence mode = %s",
@@ -975,7 +975,7 @@ ring_hook_done:;
      * current mode. A file can force a different choice for comparison. */
     {
         u32 want = videoGetResolutionAvailability(0, VIDEO_RESOLUTION_1080, VIDEO_ASPECT_AUTO, 0) ? VIDEO_RESOLUTION_1080 : VIDEO_RESOLUTION_720;
-        FILE *rf = fopen("/dev_hdd0/game/STEST0002/USRDIR/debug/dolphin-res.txt", "r");
+        FILE *rf = fopen("/dev_hdd0/game/SMG2PS301/USRDIR/debug/dolphin-res.txt", "r");
         if (rf) {
             unsigned v = 0;
             if (fscanf(rf, "%u", &v) == 1 && v) want = v;
@@ -1221,7 +1221,7 @@ ring_hook_done:;
          * race takes one every frame for its depth of field. Zcull is a
          * separate unit and stays on. dolphin-zcomp.txt restores it. */
         int zcomp = 0;
-        {   FILE *zf = fopen("/dev_hdd0/game/STEST0002/USRDIR/debug/dolphin-zcomp.txt", "r");
+        {   FILE *zf = fopen("/dev_hdd0/game/SMG2PS301/USRDIR/debug/dolphin-zcomp.txt", "r");
             if (zf) { zcomp = 1; fclose(zf); }
         }
         rc = gcmSetTileInfo((u8)TILE_REGION_DEPTH, GCM_LOCATION_RSX,
@@ -1363,7 +1363,7 @@ ring_hook_done:;
         }
 
         {
-            FILE *f = fopen("/dev_hdd0/game/STEST0002/USRDIR/debug/console_flips.txt", "r");
+            FILE *f = fopen("/dev_hdd0/game/SMG2PS301/USRDIR/debug/console_flips.txt", "r");
             if (f) { int old = 0; s_late_flips = 1; if (fscanf(f, "%d", &old) == 1) s_late_old = old == 1; fclose(f);
                      LOG_INFO(LOG_VIDEO, "rsx: flips are told of late, as asked%s", s_late_old ? " (the old way)" : ""); }
         }
@@ -1524,7 +1524,7 @@ int rsx_efb_surface_wanted(void)
 {
     static int on = -1;
     if (on < 0) {
-        FILE *f = fopen("/dev_hdd0/game/STEST0002/USRDIR/debug/dolphin-noefbsurf.txt", "r");
+        FILE *f = fopen("/dev_hdd0/game/SMG2PS301/USRDIR/debug/dolphin-noefbsurf.txt", "r");
         on = 1;
         if (f) { fclose(f); on = 0; }
         LOG_INFO(LOG_CORE, "rsx: dedicated EFB surface %s",

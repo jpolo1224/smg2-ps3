@@ -45,7 +45,7 @@ extern int mkw_gxf_spu_mode(void) __attribute__((weak));
 
 static u32 spu_count_wanted(void)
 {
-    FILE *f = fopen("/dev_hdd0/game/STEST0002/USRDIR/debug/dolphin-spucount.txt", "r");
+    FILE *f = fopen("/dev_hdd0/game/SMG2PS301/USRDIR/debug/dolphin-spucount.txt", "r");
     /* a picture on the world map is the most: four keep up with it */
     long v = 4;
     if (f) { if (fscanf(f, "%ld", &v) != 1) v = 2; fclose(f); }
@@ -311,7 +311,7 @@ void spu_vtx_init(void)
 {
     /* On unless /dev_hdd0/tmp/mkwii-nospu.txt exists, which puts all the
      * vertex work back on the PPU (slower; for ruling the SPUs out). */
-    FILE *f = fopen("/dev_hdd0/game/STEST0002/USRDIR/debug/nospu.txt", "rb");
+    FILE *f = fopen("/dev_hdd0/game/SMG2PS301/USRDIR/debug/nospu.txt", "rb");
     if (f) { fclose(f); LOG_INFO(LOG_CORE, "spu_vtx: SPU path off"); return; }
     LOG_INFO(LOG_CORE, "spu_vtx: initialising");
 
@@ -623,7 +623,7 @@ static void jr_edge(void)
         g_job_record = s_jr_page && s_jr_job ? 2 : 0;
         if (g_job_record) return;
     } else if (g_job_record == 2) {
-        FILE *f = fopen("/dev_hdd0/game/STEST0002/USRDIR/debug/jobs.bin", "wb");
+        FILE *f = fopen("/dev_hdd0/game/SMG2PS301/USRDIR/debug/jobs.bin", "wb");
         u32 p, n = 0;
         g_job_record = 0;
         if (f) {

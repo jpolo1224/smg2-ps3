@@ -1222,7 +1222,7 @@ static void efb_copy_resolve(const BPCopy *copy, u32 pe_control)
         for (lane = 0; lane < 4; lane++) {
             char path[64];
             FILE *f;
-            snprintf(path, sizeof path, "/dev_hdd0/game/STEST0002/USRDIR/debug/depth-%u.pgm", lane);
+            snprintf(path, sizeof path, "/dev_hdd0/game/SMG2PS301/USRDIR/debug/depth-%u.pgm", lane);
             f = fopen(path, "wb");
             if (!f) continue;
             fprintf(f, "P5\n%u %u\n255\n", (unsigned)w, (unsigned)h);
@@ -2370,7 +2370,7 @@ int gx_render_dump_copy(unsigned idx, void (*say)(const char *, ...))
     sf = &s_efb_surf[idx];
     if (!sf->mem || !sf->width || !sf->height) { say("cshot: copy%u has no surface", idx); return -1; }
     rsx_wait_idle();
-    snprintf(path, sizeof path, "/dev_hdd0/game/STEST0002/USRDIR/debug/copy-%u.ppm", idx);
+    snprintf(path, sizeof path, "/dev_hdd0/game/SMG2PS301/USRDIR/debug/copy-%u.ppm", idx);
     f = fopen(path, "wb");
     if (!f) return -1;
     fprintf(f, "P6\n%u %u\n255\n", (unsigned)sf->width, (unsigned)sf->height);
@@ -2380,7 +2380,7 @@ int gx_render_dump_copy(unsigned idx, void (*say)(const char *, ...))
             fputc(px[1], f); fputc(px[2], f); fputc(px[3], f);   /* A R G B */
         }
     fclose(f);
-    snprintf(path, sizeof path, "/dev_hdd0/game/STEST0002/USRDIR/debug/copy-%u-a.pgm", idx);
+    snprintf(path, sizeof path, "/dev_hdd0/game/SMG2PS301/USRDIR/debug/copy-%u-a.pgm", idx);
     f = fopen(path, "wb");
     if (!f) return -1;
     fprintf(f, "P5\n%u %u\n255\n", (unsigned)sf->width, (unsigned)sf->height);
@@ -2448,14 +2448,14 @@ static unsigned s_bpd_n;
 static void ftrace_frame_edge(void)
 {
     if (s_ft_on) {
-        FILE *f = fopen("/dev_hdd0/game/STEST0002/USRDIR/debug/ftrace.bin", "wb");
+        FILE *f = fopen("/dev_hdd0/game/SMG2PS301/USRDIR/debug/ftrace.bin", "wb");
         if (f) {
             u32 hdr[4] = { 0x46545231u, s_ft_n, (u32)sizeof(FtRec), 0 };
             fwrite(hdr, sizeof hdr, 1, f);
             fwrite(s_ft, sizeof(FtRec), s_ft_n, f);
             fclose(f);
         }
-        f = s_bpd ? fopen("/dev_hdd0/game/STEST0002/USRDIR/debug/bpdump.bin", "wb") : NULL;
+        f = s_bpd ? fopen("/dev_hdd0/game/SMG2PS301/USRDIR/debug/bpdump.bin", "wb") : NULL;
         if (f) {
             u32 hdr[4] = { 0x42504431u, s_bpd_n, (u32)sizeof(BpdRec), 0 };
             fwrite(hdr, sizeof hdr, 1, f);
@@ -2578,7 +2578,7 @@ static void dinfo_write_state(const GXState *g, unsigned vat)
 {
     extern unsigned g_gx_state_mask;
     extern int g_xf_mirror;
-    FILE *f = fopen("/dev_hdd0/game/STEST0002/USRDIR/debug/dinfo-state.bin", "wb");
+    FILE *f = fopen("/dev_hdd0/game/SMG2PS301/USRDIR/debug/dinfo-state.bin", "wb");
     const GXCPRegs *cp = &g->parser.cp;
     u32 hdr[6];
     unsigned r;
@@ -2626,7 +2626,7 @@ void gx_render_frame_begin(void)
     s_tex_frame++;
     tex_quarantine_reap(s_tex_frame, 0);
     if (s_tex_frame % 600u == 0) {      /* for tests: debug/full.txt, the KB of graphics memory to leave */
-        FILE *f = fopen("/dev_hdd0/game/STEST0002/USRDIR/debug/full.txt", "r");
+        FILE *f = fopen("/dev_hdd0/game/SMG2PS301/USRDIR/debug/full.txt", "r");
         unsigned leave = 0, took = 0, size, old = 0, i;
         if (f) {
             if (fscanf(f, "%u %u", &leave, &old) >= 1) {

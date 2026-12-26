@@ -273,7 +273,7 @@ static void frame_done(void *ctx)
     if (s_shot_request) {
         s_shot_request = 0;
         rsx_wait_idle();
-        rsx_video_screenshot("/dev_hdd0/game/STEST0002/USRDIR/debug/mkwii-shot.ppm", 1u, (unsigned)g_rsx.current);
+        rsx_video_screenshot("/dev_hdd0/game/SMG2PS301/USRDIR/debug/mkwii-shot.ppm", 1u, (unsigned)g_rsx.current);
         printf("[gfx] screenshot written (frame %llu)\n", (unsigned long long)s_frames);
     }
     if (s_dinfo_pending) {
@@ -562,7 +562,7 @@ static void sink_start(void *ctx)
          * PPU-side scan is the fallback /dev_hdd0/tmp/dolphin-nospuscan.txt
          * selects. (The old emulator's main set this default.) */
         extern int g_spu_scan_on;
-        FILE *f = fopen("/dev_hdd0/game/STEST0002/USRDIR/debug/dolphin-nospuscan.txt", "r");
+        FILE *f = fopen("/dev_hdd0/game/SMG2PS301/USRDIR/debug/dolphin-nospuscan.txt", "r");
         g_spu_scan_on = 1;
         if (f) { fclose(f); g_spu_scan_on = 0; }
     }
