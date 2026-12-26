@@ -75,3 +75,16 @@ uint32_t fast_project(uint32_t a, uint32_t b, uint32_t to) {
 
 // The same matrix times n others in a row
 uint32_t fast_concats(uint32_t a, uint32_t b, uint32_t to, uint32_t n) { do { fast_concat(a, b, to); b += 48; to += 48; } while (--n); return 0; }
+
+// The matrix that turns directions as another one turns places: three rows of three; 0 when there is none
+uint32_t fast_normals(uint32_t m, uint32_t to, uint32_t) {
+    const float a = at<float>(m), b = at<float>(m + 4), c = at<float>(m + 8), d = at<float>(m + 16), e = at<float>(m + 20), f = at<float>(m + 24), g = at<float>(m + 32), h = at<float>(m + 36), i = at<float>(m + 40);
+    float o20 = msub(b, f, e * c), o21 = msub(c, d, f * a), o00 = msub(e, i, h * f), o01 = msub(f, g, i * d), o10 = msub(h, c, b * i), o11 = msub(i, a, c * g);
+    float o02 = msub(d, h, e * g), o12 = msub(b, g, a * h), o22 = msub(a, e, b * d);
+    const float det = madd(g, o20, madd(d, o10, a * o00));
+    if (det == 0.0f) return 0;
+    float r = 1.0f / det; r = nmsub(det, r * r, r + r); r = nmsub(det, r * r, r + r);
+    const float all[9] = {o00 * r, o01 * r, o02 * r, o10 * r, o11 * r, o12 * r, o20 * r, o21 * r, o22 * r};
+    for (int k = 0; k < 9; k++) at<float>(to + 4 * k) = all[k];
+    return 1;
+}

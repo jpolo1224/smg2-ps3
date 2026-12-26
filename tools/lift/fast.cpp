@@ -20,7 +20,7 @@ struct Words { uint8_t b[16]; Words(u32 a, u32 b_, u32 c, u32 d) { u32 v[4] = {a
 #include "../../out/lift/fast_math_host.inc"
 }
 u32 fast_concat(u32 a, u32 b, u32 c) { return second::fast_concat(a, b, c); } u32 fast_inverse(u32 a, u32 b, u32 c) { return second::fast_inverse(a, b, c); }
-u32 fast_turn(u32 a, u32 b, u32 c) { return second::fast_turn(a, b, c); } u32 fast_project(u32 a, u32 b, u32 c) { return second::fast_project(a, b, c); } u32 fast_concats(u32 a, u32 b, u32 c, u32 d) { return second::fast_concats(a, b, c, d); }
+u32 fast_turn(u32 a, u32 b, u32 c) { return second::fast_turn(a, b, c); } u32 fast_normals(u32 a, u32 b, u32 c) { return second::fast_normals(a, b, c); } u32 fast_project(u32 a, u32 b, u32 c) { return second::fast_project(a, b, c); } u32 fast_concats(u32 a, u32 b, u32 c, u32 d) { return second::fast_concats(a, b, c, d); }
 
 #include "own_test.h"
 
@@ -36,7 +36,7 @@ int main(int c, char** v) {
         } printf("root: %d of %d differ\n", bad, n); return bad != 0;
     } const int runs = c > 2 ? atoi(v[2]) : 400; int bad = 0; long long total = 0;
     const int only = c > 3 ? atoi(v[3]) : -1;
-    for (int f = 0; f < 12; f++) if (f < 3 || f > 6) if (only < 0 || f == only) for (int n = 0; n < runs; n++) {
+    for (int f = 0; f < 13; f++) if (f < 3 || f > 6) if (only < 0 || f == only) for (int n = 0; n < runs; n++) {
         u64 q = mix(n * 7919 + f); auto rnd = [&](u32 m) { q = mix(q); return u32(q >> 8) % m; };
         for (size_t i = 0; i < 0x40000; i += 4) { u32 x = u32(q = mix(q)); memcpy(&M[i], &x, 4); }
         u32 a = 0, b = 0, d = 0, e4 = 0; const u32 B = 0x80C00000u; bool words = false;
@@ -45,7 +45,7 @@ int main(int c, char** v) {
         if (f == 2) { a = B + 0x4000 + rnd(256); b = rnd(5) ? rnd(3000) : 0; }
         auto num = [&](u32 at, float x) { u32 v; memcpy(&v, &x, 4); v = __builtin_bswap32(v); memcpy(ram(at), &v, 4); }; auto some = [&] { return float(int(rnd(2000000)) - 1000000) * (rnd(3) ? 1e-6f : 1e-3f); };
         if (f == 7) { a = B + 0x100 + 4 * rnd(8); b = B + 0x200 + 4 * rnd(8); d = rnd(4) == 0 ? a : rnd(3) == 0 ? b : B + 0x300 + 4 * rnd(8); for (int i = 0; i < 12; i++) { num(a + 4 * i, some()); num(b + 4 * i, some()); } }
-        if (f == 8) { a = B + 0x100 + 4 * rnd(8); b = rnd(2) ? a : B + 0x200 + 4 * rnd(8); for (int i = 0; i < 12; i++) num(a + 4 * i, rnd(20) ? some() : 0); if (rnd(15) == 0) for (int i = 0; i < 4; i++) num(a + 4 * i, 0); }
+        if (f == 8 || f == 12) { a = B + 0x100 + 4 * rnd(8); b = rnd(2) ? a : B + 0x200 + 4 * rnd(8); for (int i = 0; i < 12; i++) num(a + 4 * i, rnd(20) ? some() : 0); if (rnd(15) == 0) for (int i = 0; i < 4; i++) num(a + 4 * i, 0); }
         if (f == 9) { a = B + 0x100 + 4 * rnd(8); b = B + 0x200 + 4 * rnd(8); for (int i = 0; i < 4; i++) num(b + 4 * i, some()); }
         if (f == 10) { a = B + 0x100 + 4 * rnd(8); b = B + 0x200 + 4 * rnd(8); d = rnd(4) == 0 ? a : rnd(3) == 0 ? b : B + 0x300 + 4 * rnd(8); for (int i = 0; i < 12; i++) num(a + 4 * i, some()); for (int i = 0; i < 16; i++) num(b + 4 * i, some()); }
         if (f == 11) { e4 = 1 + rnd(20); a = B + 0x100 + 4 * rnd(8); b = B + 0x200 + 4 * rnd(8); d = rnd(3) ? B + 0x2000 + 4 * rnd(8) : b; for (int i = 0; i < 12; i++) num(a + 4 * i, some()); for (int i = 0; i < 12 * e4; i++) num(b + 4 * i, some()); }
@@ -55,7 +55,7 @@ int main(int c, char** v) {
         R.g.r[1] = 0x80CF0000u; R.g.r[2] = game::SDA2; R.g.r[13] = game::SDA; R.g.lr = 0x80000100u; R.g.r[3] = a; R.g.r[4] = b; R.g.r[5] = d; R.g.r[6] = e4;
         u32 pc = game::FAST[f]; long steps = 0; try { while (pc != 0x80000100u && steps < 4000000) { if (u32 w = game::be32(&L.mem[pc - game::MEM1]); w >> 26 == 31 && (w >> 1 & 1023) == 1014) { for (u32 i = 0; i < 32; i++) R.gm.w[(u32(R.g.r[w >> 11 & 31]) & ~31u) + i] = 0; pc += 4; } else pc = R.guest(pc); steps++; R.gw.clear(); } } catch (Bad& e) { printf("%d: %s at %08X\n", f, e.s.c_str(), pc); return 1; }
        const u32 back = ((u32 (*)(u32, u32, u32, u32))ps3_fast[f])(a, b, d, e4); total += steps; string why;
-        if ((f == 0 || f == 8) && back != u32(R.g.r[3])) why = "gives back " + to_string(back) + ", the game's " + to_string(u32(R.g.r[3]));
+        if ((f == 0 || f == 8 || f == 12) && back != u32(R.g.r[3])) why = "gives back " + to_string(back) + ", the game's " + to_string(u32(R.g.r[3]));
         for (size_t i = 0; i < 0x40000 && why.empty(); i++) if (R.gm.w[0x80C00000u + u32(i)] != M[words ? i ^ 3 : i]) { if (f >= 7 && i % 4 == 0 && !(R.gm.w[0x80C00000u + u32(i)] & 127) && !(M[i] & 127) && !M[i + 1] && !M[i + 2] && !M[i + 3]) continue;  /* +0 and -0 */ char t[80]; snprintf(t, 80, "byte %zx: %02X, the game's %02X", i, M[words ? i ^ 3 : i], R.gm.w[0x80C00000u + u32(i)]); why = t; }
         if (!why.empty() && bad++ < 12) printf("function %d run %d (%08X %08X %u): %s\n", f, n, a, b, d, why.c_str());
         if (n == 0) printf("function %d: %ld instructions of the game's\n", f, steps);
