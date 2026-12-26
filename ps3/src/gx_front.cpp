@@ -11,6 +11,7 @@
 #include <initializer_list>
 #include <ppu-lv2.h>
 #include <pthread.h>
+#include <sys/stat.h>
 #include <sysutil/sysutil.h>
 #include <unistd.h>
 
@@ -46,6 +47,7 @@ extern uint32_t g_keep_used;
 void gx_render_texture_cost(char* out, unsigned n);
 extern uint64_t g_sg_count, g_sg_ticks[4];
 extern int g_light_report;
+extern int g_ftrace_arm; int gx_render_dump_copy(unsigned index, void (*say)(const char*, ...));
 double rsx_display_hz(void);
 void log_init(void);
 // what the renderer asks of its surroundings
@@ -335,6 +337,12 @@ void housekeeping() {
     {   // debug/ps_menu.txt: as if the PS button's menu were open for six seconds out of every twenty, holding the screen
         static int test = -1; static uint64_t from; if (test < 0) { FILE* f = std::fopen("/dev_hdd0/game/" PS3_ID "/USRDIR/debug/ps_menu.txt", "r"); test = 0; if (f) { if (std::fscanf(f, "%d", &test) != 1) test = 1; std::fclose(f); } from = t; }
         if (test) { const bool open = (t - from) / 79800000u % 20 >= 14; if (open != s_menu) { ps3_log("[ps3] the test menu %s, %u pictures shown, %u flips were never told of\n", open ? "opens" : "closes", unsigned(rsx_flips_shown()), unsigned(g_flips_lost)); s_menu = open; rsx_hold_flips = open ? test : 0; } }
+    }
+    {   // debug/trace.txt: one picture's shapes and the textures made by drawing are written to files next to it, and it is removed
+        static int asks = -1; static uint64_t looked; struct stat st; static const char file[] = "/dev_hdd0/game/" PS3_ID "/USRDIR/debug/trace.txt";
+        if (asks < 0) asks = !stat("/dev_hdd0/game/" PS3_ID "/USRDIR/debug", &st);
+        if (asks == 2 && !g_ftrace_arm) { asks = 1; for (unsigned i = 0; i < 64; i++) gx_render_dump_copy(i, [](const char*, ...) {}); ps3_log("[gx] a picture was written down\n"); }
+        if (asks == 1 && t - looked > TICKS) { looked = t; if (!stat(file, &st)) { unlink(file); g_ftrace_arm = 1; asks = 2; } }
     }
     if (t - report < 79800000ull * 10) return;
     const uint64_t frames = mkw_renderer_frames(); static char text[4096];

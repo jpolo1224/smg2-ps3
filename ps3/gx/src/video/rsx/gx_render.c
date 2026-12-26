@@ -2353,10 +2353,10 @@ static unsigned s_ft_n;
 static int s_ft_on;
 
 /* Alongside the frame trace: every orthographic draw's whole BP register
- * file (bpdump.bin, decoded by tools/bpdump.py). The post-process passes are
+ * file (bpdump.bin), and that of all the others. The post-process passes are
  * all orthographic, and what a TEV pass computes is a fact in these
  * registers -- stage combiners, swap tables, konst selections, colours. */
-#define BPD_MAX 256
+#define BPD_MAX 1500
 typedef struct {
     u32 idx;                    /* within-frame draw index (ftrace's @n) */
     u32 nverts;
@@ -2412,7 +2412,7 @@ static void ftrace_draw(const GXState *g, GXPrimitive prim, u16 nverts, u64 idx,
     unsigned st, k = 0;
     if (idx < g_ftrace_from)
         return;
-    if (s_bpd && s_bpd_n < BPD_MAX && g->xf.projection_orthographic) {
+    if (s_bpd && s_bpd_n < BPD_MAX) {
         BpdRec *b = &s_bpd[s_bpd_n++];
         unsigned v;
         u32 a = data_addr;
