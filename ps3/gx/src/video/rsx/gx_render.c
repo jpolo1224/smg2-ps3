@@ -2837,11 +2837,13 @@ int g_pixel_report;                 /* 1 asked for, 2 a picture as it is, 3 one 
 #define PX_MOST 2040u
 static struct { u32 serial, shapes; u16 words, regs; u8 maps, blend, ztest, zwrite, atest; } s_px[PX_MOST];
 static unsigned s_px_n;
+static u64 s_px_corners, s_px_vwork, s_px_listed;     /* corners the RSX reads, times the vertex program's length, and named by index lists */
 
 static void pixel_mark(const RsxFragProgram *fp, const BPState *bp)
 {
     gcmContextData *c = rsx_context();
     if (s_px_n >= PX_MOST) return;
+    rsxSetZCullEnable(c, GCM_TRUE, GCM_FALSE);      /* an emulator counts only while this unit is on; no region is bound */
     if (s_px_n && s_px[s_px_n - 1].serial == fp->serial && s_px[s_px_n - 1].blend == bp->blend.blend_enable &&
         s_px[s_px_n - 1].ztest == bp->zmode.enable) { s_px[s_px_n - 1].shapes++; return; }
     if (s_px_n) rsxSetReport(c, GCM_ZPASS_PIXEL_CNT, s_px_n);
@@ -2861,7 +2863,7 @@ static void pixel_report_edge(void)
         static struct { u32 serial; u16 words, regs; u8 maps, blend, atest; u32 shapes; u64 pixels, ns; } sum[256];
         unsigned i, k, n = 0; u64 pixels = 0, work = 0, first, last;
         gcmContextData *c = rsx_context();
-        rsxSetReport(c, GCM_ZPASS_PIXEL_CNT, s_px_n); rsxSetZPixelCountEnable(c, GCM_FALSE);
+        rsxSetReport(c, GCM_ZPASS_PIXEL_CNT, s_px_n); rsxSetZPixelCountEnable(c, GCM_FALSE); rsxSetZCullEnable(c, GCM_FALSE, GCM_FALSE);
         rsx_wait_idle();
         first = gcmGetReportDataAddress(0)->timer; last = gcmGetReportDataAddress(s_px_n)->timer;
         memset(sum, 0, sizeof sum);
@@ -2875,6 +2877,7 @@ static void pixel_report_edge(void)
         }
         LOG_INFO(LOG_CORE, "PIXELS %s: %u K pixels, %u K steps, %u programs, %u changes, %u x %u, %u us", g_pixel_report == 2 ? "as it is" : "without depth",
                  (unsigned)(pixels / 1000u), (unsigned)(work / 1000u), n, s_px_n, (unsigned)rsx_efb_width(), (unsigned)rsx_efb_height(), (unsigned)((last - first) / 1000u));
+        LOG_INFO(LOG_CORE, "PIXELS   corners: %u, vertex program steps: %u K, in lists: %u", (unsigned)s_px_corners, (unsigned)(s_px_vwork / 1000u), (unsigned)s_px_listed);
         for (i = 0; i < n && i < 40u; i++) {
             unsigned best = i;
             for (k = i + 1; k < n; k++) if (sum[k].pixels * sum[k].words > sum[best].pixels * sum[best].words) best = k;
@@ -2883,7 +2886,7 @@ static void pixel_report_edge(void)
                      sum[i].words / 4u, sum[i].regs, sum[i].maps, sum[i].blend ? ", blended" : "", sum[i].atest ? ", cut out" : "", (unsigned)sum[i].shapes, (unsigned)(sum[i].ns / 1000u));
         }
     }
-    s_px_n = 0;
+    s_px_n = 0; s_px_corners = s_px_vwork = s_px_listed = 0;
     g_pixel_report = g_pixel_report == 3 ? 0 : g_pixel_report + 1;
 }
 
@@ -4651,7 +4654,7 @@ extern u32 g_draw_info_idx; extern int g_draw_info_arm; extern u32 g_draw_info_m
     apply_pipeline_state(c, &g->bp);
     if (s_clr.on) efb_clear_now();
     apply_view_state(c, g);
-    if (g_pixel_report >= 2) pixel_mark(sh->fp, &g->bp);
+    if (g_pixel_report >= 2) { pixel_mark(sh->fp, &g->bp); s_px_corners += vertex_count; s_px_vwork += (u64)vertex_count * sh->vp->instructions; s_px_listed += s_run.active ? s_run.nidx : 0; }
     prof_exit();
 
     /* Attribute this draw to the rectangle it rendered under, and note
