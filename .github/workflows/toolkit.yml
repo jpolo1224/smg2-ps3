@@ -2,7 +2,7 @@ name: toolkit
 # What seldom changes: the SPU program, and the toolkit's libraries for the link on the builder's computer.
 on:
   push:
-    paths: ['ps3/gx/spu/**', 'ps3/gx/src/video/rsx/spu_vtx_shared.h', '.github/workflows/toolkit.yml']
+    paths: ['ps3/spu/**', 'ps3/src/dac*', 'ps3/gx/spu/**', 'ps3/gx/src/video/rsx/spu_vtx_shared.h', '.github/workflows/toolkit.yml']
   workflow_dispatch:
 jobs:
   spu:
@@ -14,8 +14,13 @@ jobs:
         run: |
           $PS3DEV/spu/bin/spu-gcc -O2 -mdual-nops -fmodulo-sched -ffunction-sections -fdata-sections -Ips3/gx -I$PS3DEV/spu/include -w -o vtx_spu.elf ps3/gx/spu/vtx_spu.c -Wl,--gc-sections -L$PS3DEV/spu/lib -lsputhread
           $PS3DEV/spu/bin/spu-strip vtx_spu.elf; ls -l vtx_spu.elf
+      - name: The SPU program that mixes the sound
+        run: |
+          ls $PS3DEV/spu/bin
+          $PS3DEV/spu/bin/spu-g++ -std=gnu++17 -O2 -mdual-nops -fno-exceptions -fno-rtti -fno-threadsafe-statics -fwrapv -fno-strict-aliasing -ffunction-sections -fdata-sections -I$PS3DEV/spu/include -Wall -o sound_spu.elf ps3/spu/sound.cpp -Wl,--gc-sections
+          cp sound_spu.elf sound_spu_names.elf; $PS3DEV/spu/bin/spu-strip sound_spu.elf; ls -l sound_spu.elf
       - uses: actions/upload-artifact@v4
-        with: {name: spu, path: vtx_spu.elf, retention-days: 5}
+        with: {name: spu, path: "*_spu*.elf", retention-days: 5}
   toolkit:
     runs-on: ubuntu-latest
     container: hldtux/ps3dev:latest

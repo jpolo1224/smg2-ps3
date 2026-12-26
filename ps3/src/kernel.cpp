@@ -14,7 +14,7 @@ constexpr uint32_t CURRENT_CONTEXT = 0x800000D4u, CURRENT_THREAD = 0x800000E4u, 
 constexpr uint32_t RUN_QUEUE = game::SDA - 3120u;                         // which priorities have a thread that is ready
 constexpr uint32_t DISPATCH = 0x805B9EA0u, DECREMENTER = 0x805B4670u;    // the game's handlers: (exception, context)
 constexpr uint32_t KEPT = 0x46507273u;                                    // in the context: its floats are there
-uint32_t s_id; std::atomic<bool> s_waiting{false};
+uint32_t s_id; alignas(16) std::atomic<uint32_t> s_waiting{0};  // the sound's SPU reads it too
 uint64_t s_alarm; bool s_alarmSet;  // the decrementer
 uint64_t s_idle, s_taken[2], s_switches;
 // Functions of the game's that ours want called, as an interrupt would
@@ -39,10 +39,11 @@ void kernel_ring() {
     at(PEND) = 1; std::atomic_thread_fence(std::memory_order_seq_cst);
     if (s_waiting.load(std::memory_order_relaxed)) { lv2syscall2(94, s_id, 1); }
 }
+uint32_t* kernel_asleep() { return reinterpret_cast<uint32_t*>(&s_waiting); }
 static void wait(uint64_t us) {
-    s_waiting.store(true); std::atomic_thread_fence(std::memory_order_seq_cst);
+    s_waiting.store(1); std::atomic_thread_fence(std::memory_order_seq_cst);
     if (!at(PEND)) { lv2syscall2(92, s_id, us); }
-    s_waiting.store(false);
+    s_waiting.store(0);
 }
 void kernel_start() {
     struct { uint32_t protocol, shared; uint64_t key; int32_t flags; uint32_t pad; char name[8]; } a = {2, 0x200, 0, 0, 0, "kernel"};
