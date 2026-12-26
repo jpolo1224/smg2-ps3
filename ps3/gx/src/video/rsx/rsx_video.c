@@ -36,6 +36,7 @@
 #include <rsx/rsx.h>
 #include <ppu-asm.h>
 #include <sysutil/video.h>
+#include "rsx_shader.h"
 
 RsxVideo g_rsx;
 
