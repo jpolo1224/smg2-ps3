@@ -5327,6 +5327,8 @@ static int kept_clean(RunKept *e)
 
 static void kept_forget(void)
 {
+    extern void spu_vtx_keep_reset(void);
+    spu_vtx_keep_reset();
     g_kept_full++;
     memset(s_kept, 0, sizeof s_kept);
     s_kept_reset = s_tex_frame;
@@ -5351,19 +5353,16 @@ static void kept_picture(void)
 /* Room in the store for `e`; 0 if there is none now. */
 static int kept_room(RunKept *e, u32 vtot, u32 itot)
 {
-    extern u8 *spu_vtx_keep_alloc(u32 bytes, u32 *io_off);
-    extern void spu_vtx_keep_reset(void);
+    extern u8 *spu_vtx_keep_alloc(u32 bytes, u32 *io_off, int again);
     extern u32 rsx_fence_done(void);
-    if (s_kept_waiting) {                   /* the RSX may still be reading the old ones */
-        if ((s32)(rsx_fence_done() - (s_kept_reset + 1u)) < 0) return 0;
-        spu_vtx_keep_reset();
-        s_kept_waiting = 0;
-    }
+    if (s_kept_waiting && (s32)(rsx_fence_done() - (s_kept_reset + 1u)) >= 0)
+        s_kept_waiting = 0;                 /* until then the RSX may still be reading the old ones */
     if (e->dst && e->room_v >= vtot && e->room_i >= itot) return 1;
-    e->dst = spu_vtx_keep_alloc(vtot * SPU_RV_BYTES, &e->io_off);
-    e->idx = e->dst ? spu_vtx_keep_alloc(itot * 2u + 16u, &e->idx_off) : NULL;
+    e->dst = spu_vtx_keep_alloc(vtot * SPU_RV_BYTES, &e->io_off, !s_kept_waiting);
+    e->idx = e->dst ? spu_vtx_keep_alloc(itot * 2u + 16u, &e->idx_off, !s_kept_waiting) : NULL;
     if (e->idx) { e->room_v = vtot; e->room_i = itot; return 1; }
     e->dst = NULL;
+    if (s_kept_waiting) return 0;
     e->retry = s_tex_frame + 60u;
     if (s_tex_frame - s_kept_reset > 900u) {    /* a new place: begin again */
         kept_forget();
