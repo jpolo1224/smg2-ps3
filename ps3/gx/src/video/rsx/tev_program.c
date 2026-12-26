@@ -225,6 +225,80 @@ static FPSrc alpha_arg8(unsigned arg, const TevStageSrc *src, const BPState *bp,
     return arg <= TEV_AC_C2 && (held >> (4u + arg) & 1u) ? loaded_arg(s, bp->tev_reg[arg], 1) : s;
 }
 
+/* What a value can be at most and at least, from what the material says. The
+ * last stage's result leaves the pipeline as its low 8 bits as well: a hole in
+ * Mario's eyelids is alpha 383, which is 127 and fails the alpha test. Only a
+ * program whose result can leave 0..1 carries the instructions for that. */
+static float bias_value(unsigned bias);
+static float scale_value(unsigned scale);
+typedef struct { float lo, hi; } Range;
+
+static Range range_of(float lo, float hi) { Range r; r.lo = lo; r.hi = hi; return r; }
+static Range range_rgb(const float v[4])
+{
+    Range r = range_of(v[0], v[0]);
+    unsigned k;
+    for (k = 1; k < 3; k++) { if (v[k] < r.lo) r.lo = v[k]; if (v[k] > r.hi) r.hi = v[k]; }
+    return r;
+}
+
+/* An operand's range; `low8`: read as its low 8 bits (inputs a, b and c). */
+static Range color_range(unsigned arg, const Range rgb[4], const Range al[4], Range konst, unsigned held, int low8)
+{
+    if (arg <= TEV_CC_C2_A) {
+        unsigned r = arg >> 1, alpha = arg & 1u;
+        Range v = alpha ? al[r] : rgb[r];
+        if (low8 && (held >> (r + (alpha ? 4u : 0u)) & 1u) && (v.lo < 0.0f || v.hi > 1.0f)) return range_of(0.0f, 1.0f);
+        return v;
+    }
+    switch (arg) {
+    case TEV_CC_ONE:   return range_of(1.0f, 1.0f);
+    case TEV_CC_HALF:  return range_of(0.5f, 0.5f);
+    case TEV_CC_KONST: return konst;
+    case TEV_CC_ZERO:  return range_of(0.0f, 0.0f);
+    default:           return range_of(0.0f, 1.0f);   /* a texture, a colour */
+    }
+}
+
+static Range alpha_range(unsigned arg, const Range al[4], Range konst, unsigned held, int low8)
+{
+    if (arg <= TEV_AC_C2) {
+        if (low8 && (held >> (4u + arg) & 1u) && (al[arg].lo < 0.0f || al[arg].hi > 1.0f)) return range_of(0.0f, 1.0f);
+        return al[arg];
+    }
+    if (arg == TEV_AC_KONST) return konst;
+    if (arg == TEV_AC_ZERO) return range_of(0.0f, 0.0f);
+    return range_of(0.0f, 1.0f);
+}
+
+static Range combined_range(Range a, Range b, Range c, Range d, unsigned bias, unsigned scale, int subtract, int clamp)
+{
+    Range r;
+    float k, s;
+    unsigned n;
+    if (bias == TEV_BIAS_COMPARE) {
+        r = range_of(d.lo + (c.lo < 0.0f ? c.lo : 0.0f), d.hi + (c.hi > 0.0f ? c.hi : 0.0f));
+    } else {
+        /* a + c * (b - a) is largest and smallest at a corner */
+        Range l = range_of(1e9f, -1e9f);
+        for (n = 0; n < 8u; n++) {
+            float x = n & 1u ? a.hi : a.lo, y = n & 2u ? b.hi : b.lo, z = n & 4u ? c.hi : c.lo, v = x + z * (y - x);
+            if (v < l.lo) l.lo = v;
+            if (v > l.hi) l.hi = v;
+        }
+        k = bias_value(bias); s = scale_value(scale);
+        r = subtract ? range_of((d.lo - l.hi + k) * s, (d.hi - l.lo + k) * s) : range_of((d.lo + l.lo + k) * s, (d.hi + l.hi + k) * s);
+    }
+    if (clamp) {
+        r.lo = r.lo < 0.0f ? 0.0f : r.lo > 1.0f ? 1.0f : r.lo;
+        r.hi = r.hi < 0.0f ? 0.0f : r.hi > 1.0f ? 1.0f : r.hi;
+    } else {
+        if (r.lo < -4.0156863f) r.lo = -4.0156863f;
+        if (r.hi > 4.0117648f) r.hi = 4.0117648f;
+    }
+    return r;
+}
+
 static unsigned dest_reg(unsigned dest)
 {
     switch (dest) {
@@ -322,6 +396,18 @@ static void tev_clamp_unclamped(FPEmitter *e, unsigned dst, unsigned mask,
     emit_op(e, FP_OP_MIN, dst, mask, FP_PREC_FP16, 0,
             fp_temp(dst), fp_imm(4.0117648f, 4.0117648f,
                                  4.0117648f, 4.0117648f), fp_none());
+}
+
+/* v -> its low 8 bits, for a result that may lie outside 0..1. Half a step is
+ * added first and taken off again, so that a hair under 0 does not become 1. */
+static void emit_low8(FPEmitter *e, unsigned reg, unsigned mask)
+{
+    const float h = 0.5f / 255.0f, d = 255.0f / 256.0f, m = 256.0f / 255.0f;
+    fp_emit(e, FP_OP_ADD, reg, mask, FP_PREC_FP32, 0, fp_temp(reg), fp_imm(h, h, h, h), fp_none());
+    fp_emit(e, FP_OP_MUL, reg, mask, FP_PREC_FP32, 0, fp_temp(reg), fp_imm(d, d, d, d), fp_none());
+    fp_emit(e, FP_OP_FRC, reg, mask, FP_PREC_FP32, 0, fp_temp(reg), fp_none(), fp_none());
+    fp_emit(e, FP_OP_MUL, reg, mask, FP_PREC_FP32, 0, fp_temp(reg), fp_imm(m, m, m, m), fp_none());
+    fp_emit(e, FP_OP_ADD, reg, mask, FP_PREC_FP32, 0, fp_temp(reg), fp_imm(-h, -h, -h, -h), fp_none());
 }
 
 /* TEV COMPARE MODE.
@@ -1093,6 +1179,12 @@ int tev_generate(const BPState *bp, FPEmitter *e, TevProgramInfo *info)
     int konst_on = (g_gx_state_mask & GX_STATE_KONST) != 0;
     unsigned held = 0xFFu;      /* registers still as the game loaded them */
     TevIndPlan plan;
+    Range rgb_r[4], al_r[4];    /* what each register can hold by now */
+
+    for (i = 0; i < 4; i++) {
+        rgb_r[i] = range_rgb(bp->tev_reg[i]);
+        al_r[i] = range_of(bp->tev_reg[i][3], bp->tev_reg[i][3]);
+    }
 
     if (info)
         memset(info, 0, sizeof *info);
@@ -1268,6 +1360,30 @@ int tev_generate(const BPState *bp, FPEmitter *e, TevProgramInfo *info)
                       (int)BITS(ac, TEV_AC_SUB_SHIFT, 1),
                       (int)BITS(ac, TEV_AC_CLAMP_SHIFT, 1));
 
+        {   /* the ranges of what these two just wrote; both read the old ones */
+            float kc[4], ka[4];
+            Range krgb = range_of(-4.0f, 4.0f), kal = krgb, c, w;
+            if (konst_on) {
+                konst_value(bp, st->konst_color, 0, kc);
+                konst_value(bp, st->konst_alpha, 1, ka);
+                krgb = range_rgb(kc);
+                kal = range_of(ka[3], ka[3]);
+            }
+            c = combined_range(color_range(BITS(cc, TEV_CC_A_SHIFT, TEV_CC_ARG_BITS), rgb_r, al_r, krgb, held, 1),
+                               color_range(BITS(cc, TEV_CC_B_SHIFT, TEV_CC_ARG_BITS), rgb_r, al_r, krgb, held, 1),
+                               color_range(BITS(cc, TEV_CC_C_SHIFT, TEV_CC_ARG_BITS), rgb_r, al_r, krgb, held, 1),
+                               color_range(BITS(cc, TEV_CC_D_SHIFT, TEV_CC_ARG_BITS), rgb_r, al_r, krgb, held, 0),
+                               BITS(cc, TEV_CC_BIAS_SHIFT, 2), BITS(cc, TEV_CC_SCALE_SHIFT, 2),
+                               (int)BITS(cc, TEV_CC_SUB_SHIFT, 1), (int)BITS(cc, TEV_CC_CLAMP_SHIFT, 1));
+            w = combined_range(alpha_range(BITS(ac, TEV_AC_A_SHIFT, TEV_AC_ARG_BITS), al_r, kal, held, 1),
+                               alpha_range(BITS(ac, TEV_AC_B_SHIFT, TEV_AC_ARG_BITS), al_r, kal, held, 1),
+                               alpha_range(BITS(ac, TEV_AC_C_SHIFT, TEV_AC_ARG_BITS), al_r, kal, held, 1),
+                               alpha_range(BITS(ac, TEV_AC_D_SHIFT, TEV_AC_ARG_BITS), al_r, kal, held, 0),
+                               BITS(ac, TEV_AC_BIAS_SHIFT, 2), BITS(ac, TEV_AC_SCALE_SHIFT, 2),
+                               (int)BITS(ac, TEV_AC_SUB_SHIFT, 1), (int)BITS(ac, TEV_AC_CLAMP_SHIFT, 1));
+            rgb_r[BITS(cc, TEV_CC_DEST_SHIFT, 2)] = c;
+            al_r[BITS(ac, TEV_AC_DEST_SHIFT, 2)] = w;
+        }
         held &= ~(1u << BITS(cc, TEV_CC_DEST_SHIFT, 2) | 16u << BITS(ac, TEV_AC_DEST_SHIFT, 2));
         (void)words_before;
         if (e->overflow)
@@ -1290,6 +1406,11 @@ int tev_generate(const BPState *bp, FPEmitter *e, TevProgramInfo *info)
         if (ad != TEV_REG_PREV)
             fp_emit(e, FP_OP_MOV, TEV_REG_PREV, FP_MASK_W, FP_PREC_FP32, 0,
                     fp_temp(ad), fp_none(), fp_none());
+        {
+            Range c = rgb_r[BITS(bp->tev[last].color_env, TEV_CC_DEST_SHIFT, 2)], w = al_r[BITS(bp->tev[last].alpha_env, TEV_AC_DEST_SHIFT, 2)];
+            if (c.lo < -0.001f || c.hi > 1.001f) emit_low8(e, TEV_REG_PREV, FP_MASK_XYZ);
+            if (w.lo < -0.001f || w.hi > 1.001f) emit_low8(e, TEV_REG_PREV, FP_MASK_W);
+        }
     }
 
     /* Fog last: GX applies it to the pipeline's output, after every stage and
