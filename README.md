@@ -19,6 +19,7 @@ Play a level or two, then [open an issue](https://github.com/jpolo1224/smg2-ps3/
 - **Set up from USB.** Put your game's files on a USB drive, start the game, and it copies them to the console with a progress bar. You only need the drive once.
 - **720p widescreen,** with a 60 FPS target.
 - **The whole game's controls on a PS3 controller.** The right stick moves the pointer, and one button does the spin.
+- **A second player.** Connect a second controller and press any action button to join as the Luma that helps Mario.
 - **Tilt on the left stick,** for rolling on the Star Ball and gliding with Fluzzard.
 - **A settings menu.** Press Select + Start to change the language, volume, buttons, pointer and vibration.
 - **A check of your game files.** A damaged file is named, so it can't leave you stuck on a loading screen.
@@ -52,6 +53,14 @@ Play a level or two, then [open an issue](https://github.com/jpolo1224/smg2-ps3/
 | D-pad | Turn the camera |
 | Start | Pause |
 | Select + Start | Settings |
+
+**Player two** helps as the Luma:
+
+| Button | What it does |
+| --- | --- |
+| Right stick | Aim the P2 star |
+| Cross | Freeze an enemy, OK |
+| Square | Spin |
 
 On the title screen, press Cross and Circle together. You can change the buttons in the settings.
 
