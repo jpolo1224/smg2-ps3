@@ -2392,7 +2392,7 @@ static int s_ft_on;
  * file (bpdump.bin), and that of all the others. The post-process passes are
  * all orthographic, and what a TEV pass computes is a fact in these
  * registers -- stage combiners, swap tables, konst selections, colours. */
-#define BPD_MAX 1500
+#define BPD_MAX 1100
 typedef struct {
     u32 idx;                    /* within-frame draw index (ftrace's @n) */
     u32 nverts;
@@ -2401,6 +2401,10 @@ typedef struct {
     u32 posmtx;                 /* MATRIXINDEX_A position-matrix index      */
     f32 pos[4][3];              /* the first four vertices' positions        */
     u32 pmraw[12];              /* that position matrix, 3 rows of 4         */
+    u32 cp[6];                  /* vertex descriptor low, high, format number, address, primitive, 0 */
+    u32 xfr[0x58];              /* XF registers 0x1000..0x1057 */
+    f32 reg[4][4], konst[4][4]; /* the combiner's registers and constants */
+    u32 light[128];             /* XF 0x600: the eight lights */
 } BpdRec;
 static BpdRec  *s_bpd;
 static unsigned s_bpd_n;
@@ -2456,6 +2460,10 @@ static void ftrace_draw(const GXState *g, GXPrimitive prim, u16 nverts, u64 idx,
         b->idx = (u32)idx;
         b->nverts = nverts;
         memcpy(b->raw, g->bp.raw, sizeof b->raw);
+        b->cp[0] = g->parser.cp.vcd_lo; b->cp[1] = g->parser.cp.vcd_hi; b->cp[2] = vat; b->cp[3] = data_addr; b->cp[4] = (u32)prim;
+        memcpy(b->xfr, &g->xf.mem[0x1000], sizeof b->xfr);
+        memcpy(b->light, &g->xf.mem[0x600], sizeof b->light);
+        for (v = 0; v < 4u; v++) { memcpy(b->reg[v], g->bp.tev_reg[v], 16); memcpy(b->konst[v], g->bp.tev_konst[v], 16); }
         memcpy(b->xf, &g->xf.mem[0x101A], sizeof b->xf);
         b->posmtx = g->xf.mem[0x1018] & 0x3Fu;
         memcpy(b->pmraw, &g->xf.mem[b->posmtx * 4u], sizeof b->pmraw);

@@ -47,7 +47,7 @@ extern uint32_t g_keep_used;
 void gx_render_texture_cost(char* out, unsigned n);
 extern uint64_t g_sg_count, g_sg_ticks[4];
 extern int g_light_report;
-extern int g_ftrace_arm; int gx_render_dump_copy(unsigned index, void (*say)(const char*, ...));
+extern int g_ftrace_arm; extern uint32_t g_ftrace_from, g_draw_skip_min, g_draw_skip_max; int gx_render_dump_copy(unsigned index, void (*say)(const char*, ...));
 double rsx_display_hz(void);
 void log_init(void);
 // what the renderer asks of its surroundings
@@ -345,7 +345,11 @@ void housekeeping() {
             const struct { const char* name; uint32_t from, size; } parts[] = {{"mem1", 0x80000000u, 24u << 20}, {"mem2", 0x90000000u, 64u << 20}};
             for (auto& m : parts) { char p[128]; std::sprintf(p, "/dev_hdd0/game/%s/USRDIR/debug/%s.bin", PS3_ID, m.name); if (FILE* f = std::fopen(p, "wb")) { std::fwrite(ram(m.from), 1, m.size, f); std::fclose(f); } }
             ps3_log("[gx] a picture and the game's memory were written down\n"); }
-        if (asks == 1 && t - looked > TICKS) { looked = t; if (!stat(file, &st)) { unlink(file); g_ftrace_arm = 1; asks = 2; } }
+        if (asks == 1 && t - looked > TICKS) { looked = t; 
+            // debug/trace.txt may hold the first shape to write down; debug/skip.txt holds the first and last + 1 of the shapes to leave out
+            unsigned a = 0, b = 0; if (FILE* f = std::fopen("/dev_hdd0/game/" PS3_ID "/USRDIR/debug/skip.txt", "r")) { if (std::fscanf(f, "%u %u", &a, &b) != 2) a = b = 0; std::fclose(f); }
+            g_draw_skip_min = a; g_draw_skip_max = b;
+            if (!stat(file, &st)) { a = 0; if (FILE* f = std::fopen(file, "r")) { if (std::fscanf(f, "%u", &a) != 1) a = 0; std::fclose(f); } g_ftrace_from = a; unlink(file); g_ftrace_arm = 1; asks = 2; } }
     }
     if (t - report < 79800000ull * 10) return;
     const uint64_t frames = mkw_renderer_frames(); static char text[4096];
