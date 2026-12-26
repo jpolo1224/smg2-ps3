@@ -583,7 +583,7 @@ static void sink_start(void *ctx)
     printf("[gfx] RSX renderer up: %ux%u\n", (unsigned)g_rsx.width, (unsigned)g_rsx.height);
 }
 
-static void sink_load_cp(void *ctx, uint8_t reg, uint32_t value)
+void mkw_sink_load_cp(void *ctx, uint8_t reg, uint32_t value)
 {
     (void)ctx;
     if (s_ready) {
@@ -593,7 +593,7 @@ static void sink_load_cp(void *ctx, uint8_t reg, uint32_t value)
     }
 }
 
-static void sink_load_xf(void *ctx, uint16_t addr, const uint32_t *values, unsigned count)
+void mkw_sink_load_xf(void *ctx, uint16_t addr, const uint32_t *values, unsigned count)
 {
     (void)ctx;
     if (s_ready) {
@@ -603,7 +603,7 @@ static void sink_load_xf(void *ctx, uint16_t addr, const uint32_t *values, unsig
     }
 }
 
-static void sink_load_bp(void *ctx, uint32_t word)
+void mkw_sink_load_bp(void *ctx, uint32_t word)
 {
     (void)ctx;
     if (s_ready) {
@@ -613,14 +613,14 @@ static void sink_load_bp(void *ctx, uint32_t word)
     }
 }
 
-static void sink_load_index(void *ctx, uint8_t op, uint16_t index, uint16_t xf_addr, uint8_t count)
+void mkw_sink_load_index(void *ctx, uint8_t op, uint16_t index, uint16_t xf_addr, uint8_t count)
 {
     (void)ctx;
     if (s_ready)
         gx_state_load_index(gx_state(), op, index, xf_addr, count);
 }
 
-static void sink_draw(void *ctx, uint8_t primitive, unsigned vat, uint16_t count,
+void mkw_sink_draw(void *ctx, uint8_t primitive, unsigned vat, uint16_t count,
                       const uint8_t *vertices, uint32_t vertex_size)
 {
     (void)ctx;
@@ -637,7 +637,7 @@ static void sink_draw(void *ctx, uint8_t primitive, unsigned vat, uint16_t count
     prof_exit();
 }
 
-static void sink_draw_run(void *ctx, unsigned vat, const uint8_t *commands, uint32_t bytes,
+void mkw_sink_draw_run(void *ctx, unsigned vat, const uint8_t *commands, uint32_t bytes,
                           uint32_t prims, uint32_t vertices, uint32_t indices, uint32_t vertex_size)
 {
     (void)ctx;
@@ -670,16 +670,16 @@ static void sink_ram_written(void *ctx, uint32_t addr, uint32_t size)
 
 static const struct GxSink s_sink = {
     0,
-    sink_load_cp,
-    sink_load_xf,
-    sink_load_bp,
-    sink_load_index,
-    sink_draw,
+    mkw_sink_load_cp,
+    mkw_sink_load_xf,
+    mkw_sink_load_bp,
+    mkw_sink_load_index,
+    mkw_sink_draw,
     sink_present,
     0,
     sink_ram_written,
     sink_start,
-    sink_draw_run,
+    mkw_sink_draw_run,
 };
 
 /* The pixel registers as they are, for the reader of the commands: most writes change nothing. */

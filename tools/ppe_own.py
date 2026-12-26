@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # ppe_own.py <blocks-N.bin> <game.elf> <objdump> [n] [function]: about how many cycles of a PS3's processor each function of
 # OURS costs a picture (tools/ppe.py has the model and does the same for the game's code). The program has to be made with
-# COUNT_BLOCKS=1: the counters it carries (tools/blocks.pl) are left out of the sum. With a function: its blocks.
+# COUNT_BLOCKS=1: the counters it carries (tools/blocks.pl) are left out of the sum. With a function: its blocks; with "why": who waits for what.
 import sys, struct, subprocess, collections, bisect
 sys.argv, args = [sys.argv[0]], sys.argv[1:]
 import importlib.util, os
@@ -26,6 +26,7 @@ for x in secs:
         if name: syms[v] = name.lstrip('.')
 f_ = subprocess.run(['c++filt'], input='\n'.join(syms.values()), capture_output=True, text=True).stdout.split('\n'); syms = sorted(zip(syms, f_)); sa = [q[0] for q in syms]
 OUT = collections.defaultdict(lambda: [0.0, 0.0, 0.0]); why = collections.Counter(); blocks = []; total = 0; ins = 0
+WHO = collections.defaultdict(collections.Counter); cur = ['']
 def model(ws, f):
     ready = [0] * 128; ver = [0] * 32; now = 0; unit = ''; two = 0; last = {}; w8 = collections.Counter()
     for w in ws:
@@ -48,7 +49,7 @@ def model(ws, f):
             ready[r] = now + lat
             if r < 32: ver[r] += 1
         unit = u
-    for k, v in w8.items(): why[k] += v * f
+    for k, v in w8.items(): why[k] += v * f; WHO[k][cur[0]] += v * f
     return now + 1
 for s in secs:
     if s[1] != 1 or s[2] & 5 != 4: continue
@@ -61,10 +62,12 @@ for s in secs:
         if not f: continue
         end = marks[q + 1][0] if q + 1 < len(marks) else len(code); a = base + 4 * i; j = bisect.bisect_right(sa, a) - 1
         if j + 1 < len(sa): end = min(end, (sa[bisect.bisect_right(sa, a)] - base) // 4) if bisect.bisect_right(sa, a) < len(sa) else end
-        ws = code[i + 8:end]; cy = model(ws, f) * f; n = len(ws) * f; o = OUT[syms[j][1]]; o[0] += cy; o[1] += n; o[2] = max(o[2], f); total += cy; ins += n; blocks.append((cy, f, a, end - i - 8, syms[j][1]))
+        cur[0] = syms[j][1]; ws = code[i + 8:end]; cy = model(ws, f) * f; n = len(ws) * f; o = OUT[syms[j][1]]; o[0] += cy; o[1] += n; o[2] = max(o[2], f); total += cy; ins += n; blocks.append((cy, f, a, end - i - 8, syms[j][1]))
 print('%.0f instructions, about %.0f cycles a picture = %.1f ms of a PS3, without waits for memory' % (ins, total, total / 3.2e6))
 for r, n in why.most_common(): print('%10.0f %5.1f%%  %s' % (n, 100 * n / total, r))
-if only:
+if only == 'why':
+    for k in WHO: print(k + ': ' + ', '.join('%s %.0fK' % (q[:28], v / 1000) for q, v in WHO[k].most_common(16)))
+elif only:
     for cy, f, a, n, s in sorted((b for b in blocks if only in b[4]), key=lambda b: -b[0])[:N]: print('%08X %9.0f cycles %8.0f times %4d instructions  %s' % (a, cy, f, n, s[:50]))
 else:
     for s, (cy, n, f) in sorted(OUT.items(), key=lambda x: -x[1][0])[:N]: print('%9.0f cycles %5.1f%% %9.0f instructions, most run block %8.0f times  %s' % (cy, 100 * cy / total, n, f, s[:90]))

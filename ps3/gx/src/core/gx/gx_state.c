@@ -9,10 +9,11 @@
 #include "../../common/log.h"
 
 #include <string.h>
+#ifdef __ALTIVEC__
+#include <altivec.h>
+#endif
 
-static GXState s_gx;
-
-GXState *gx_state(void) { return &s_gx; }
+GXState g_gx_state;
 
 /* ------------------------------------------------------------------ */
 /* XF                                                                   */
@@ -146,8 +147,56 @@ static int xf_unchanged(const GXState *g, u16 addr, const u32 *values, unsigned 
     return 1;
 }
 
-void gx_state_load_xf(GXState *g, u16 addr, const u32 *values, unsigned count)
+/* Rows of the matrix memories alone, which is most of what is loaded: compared and stored at once, wherever the
+ * values lie. Nothing but the places' own numbers hangs on these (xf_note_region, xf_decode, programs: other addresses). */
+static void xf_places(GXState *g, u32 addr, const u8 *from, unsigned count)
 {
+    u32 *const to = g->xf.mem + addr;
+    unsigned i;
+#ifdef __ALTIVEC__
+    if (!((addr | count) & 3u)) {
+        const vector unsigned char by = vec_lvsl(0, from);
+        vector unsigned int v[4], other = vec_splat_u32(0);
+        vector unsigned int a = vec_ld(0, (const u32 *)from);
+        const unsigned rows = count >> 2;
+        for (i = 0; i < rows; i++) {
+            const vector unsigned int b = vec_ld(15, (const u32 *)(from + i * 16u));
+            v[i] = vec_perm(a, b, by); a = b;
+            other = vec_or(other, vec_xor(v[i], vec_ld(0, to + i * 4u)));
+        }
+        if (vec_all_eq(other, vec_splat_u32(0)))
+            return;
+        for (i = 0; i < rows; i++)
+            vec_st(v[i], 0, to + i * 4u);
+    } else
+#endif
+    {
+        u32 other = 0;
+        for (i = 0; i < count; i++)
+            other |= to[i] ^ dol_be32(from + i * 4u);
+        if (!other)
+            return;
+        for (i = 0; i < count; i++)
+            to[i] = dol_be32(from + i * 4u);
+    }
+    g_xf_generation++;
+    if (addr < 0x100u)
+        g->xf.mirror_dirty_pos |= (2ull << ((addr + count - 1u) >> 2)) - (1ull << (addr >> 2));
+    else
+        g->xf.mirror_dirty_nrm |= (u32)((2ull << ((addr + count - 1u - 0x400u) / 3u)) - (1ull << ((addr - 0x400u) / 3u)));
+}
+
+void gx_state_load_xf(GXState *g, u16 addr, const void *from, unsigned count)
+{
+    u32 values[16];
+    if (count - 1u < 16u && XF_ONLY_PLACES(addr, count)) {
+        xf_places(g, addr, (const u8 *)from, count);
+        return;
+    }
+    if (count > 16u)
+        return;                         /* a load has sixteen at most */
+    for (unsigned k = 0; k < count; k++)
+        values[k] = dol_be32((const u8 *)from + k * 4u);
     if (xf_unchanged(g, addr, values, count))
         return;
     g_xf_generation++;
@@ -304,6 +353,10 @@ void gx_state_load_index(GXState *g, u8 which, u16 index, u16 xf_addr, u8 count)
      * a skinned model loads a 12-word matrix this way per bone per draw. */
     host = (mem_valid_span(src) >= (u32)count * 4u) ? (const u8 *)mem_ptr(src)
                                                     : NULL;
+    if (host && count - 1u < 16u && XF_ONLY_PLACES(xf_addr, count)) {
+        xf_places(g, xf_addr, host, count);
+        return;
+    }
     {
         u32 words[16];
         if (count <= 16u) {

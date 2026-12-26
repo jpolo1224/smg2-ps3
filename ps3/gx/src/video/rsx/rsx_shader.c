@@ -24,7 +24,6 @@
 #include <rsx/rsx.h>
 #include "vram.h"
 
-extern gcmContextData *rsx_context(void);
 
 /* Program identities. A cache slot is reused for a different program when it
  * is evicted, so the slot's address says nothing about which program is in
@@ -128,7 +127,7 @@ void rsx_release_block(void *ptr)
 }
 
 /* Looking after the programs (USRDIR/debug, gx_front.cpp): a copy of each, compared
- * right after it was written and once a picture. One that is no longer what was
+ * right after it was written and two of them with every picture. One that is no longer what was
  * written is said. */
 void (*g_fp_say)(const char *fmt, ...);
 #define FP_WATCH 1024
@@ -266,7 +265,8 @@ void rsx_shader_new_frame(void)
 {
     u32 i;
     s_shader_epoch++;
-    for (i = 0; i < s_fpw_n; i++) fp_watch_check(i, "later");
+    /* a few a picture: a PS3 reads the graphics chip's memory very slowly */
+    { static u32 at; for (i = 0; i < 2 && s_fpw_n; i++) fp_watch_check(at++ % s_fpw_n, "later"); }
 }
 
 static void load_vertex_program(gcmContextData *ctx, const RsxVertProgram *vp);

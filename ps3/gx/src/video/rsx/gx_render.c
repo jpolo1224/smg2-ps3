@@ -35,7 +35,6 @@ static inline vector float vld_u(const u32 *p)
 #include "vram.h"
 #include <altivec.h>
 
-extern gcmContextData *rsx_context(void);
 
 GXRenderStats g_gx_render;
 static u32 s_tex_frame;    /* bumped per presented frame for hash throttling */
