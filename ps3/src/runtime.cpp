@@ -15,7 +15,7 @@ static_assert(CTX - game::R13 == 0x7300 && game::R13 == 0x807DBF00u && game::SDA
 extern "C" {
 extern const uint8_t ps3_game_code[];
 extern const uint32_t ps3_game_tables[];
-void ps3_hle_entry(); void ps3_trap_entry();
+void ps3_hle_entry(); void ps3_trap_entry(); void ps3_fast_entry();
 uint64_t ps3_r2(); uint64_t ps3_r13();
 }
 static NativeFunction* s_functions;
@@ -91,7 +91,7 @@ void ps3_start_runtime() {
 }
 void ps3_start_shared_block() {
     std::memset(ram(CTX), 0, 0xD00);
-    at(HLE) = entry(ps3_hle_entry); at(TRAP) = entry(ps3_trap_entry);
+    at(HLE) = entry(ps3_hle_entry); at(TRAP) = entry(ps3_trap_entry); at(FAST) = entry(ps3_fast_entry);
     at(FIFO) = uint32_t(uintptr_t(s_fifo)); at<float>(ONE) = 1.0f;
     static const float limit[8] = {255.0f, 0.0f, 65535.0f, 0.0f, 127.0f, -128.0f, 32767.0f, -32768.0f};
     for (int i = 0; i < 8; i++) at<float>(CTX + 0x160 + 4 * i) = limit[i];

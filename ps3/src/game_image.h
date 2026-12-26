@@ -27,6 +27,12 @@ constexpr uint32_t REAL_MODE = 0x805BAAB0u;
 // Functions of the game's that run as they are unless something waits for the game (the shared block's PEND): then ours is
 // called instead (kernel.cpp).
 constexpr uint32_t SOFT[] = {0x805B99F0u, 0x805B9A10u};
+// Small functions that ours in fast.cpp stand in for, in their order: a copy, a fill, lines of zeros, and the four that write
+// lines of the cache back
+constexpr uint32_t FAST[] = {0x800043C4u, 0x80004660u, 0x805B5500u, 0x805B5440u, 0x805B5470u, 0x805B54A0u, 0x805B54D0u};
+// What throws lines of the cache away: the PS3's caches agree with memory by themselves
+constexpr uint32_t CACHE[] = {0x805B5410u};
+constexpr uint32_t ROOT = 0x8063DDF4u;  // a square root bit by bit, rounded as the PS3's own instruction does it
 // Places that our code enters: the idle loop, and the handlers for interrupts and the clock
 constexpr uint32_t INSIDE[] = {0x805BCCB0u, 0x805BCCBCu, 0x805B9EA0u, 0x805B4670u, 0x805BCD90u};
 

@@ -17,6 +17,7 @@ constexpr uint32_t AT = 0x807E3200u, SIZE = 0xD00;
 constexpr int BASE = int(AT - game::R13);
 constexpr int PS1 = BASE, SPILL = BASE + 0x100, LR = BASE + 0x120, HLE = BASE + 0x128, TRAP = BASE + 0x12C, FIFO = BASE + 0x130, MSR = BASE + 0x134, ONE = BASE + 0x138, HOST_SP = BASE + 0x13C, HOST_TOC = BASE + 0x140, HOST_TLS = BASE + 0x144, T0 = BASE + 0x148, T1 = BASE + 0x150, PEND = BASE + 0x158, LIMIT = BASE + 0x160, SCALE = BASE + 0x180, UPSCALE = BASE + 0x1C0 /* 16 floats each: 1 / 2^n, 2^n */, SPR = BASE + 0x200, DYN = BASE + 0x3C0 /* per format: 1 / 2^n, 2^n */;
 }
+namespace ctx { constexpr int FAST = BASE + 0x648; }  // where ps3_fast_entry lies (glue.S)
 constexpr int SDA2_OFF = int(game::SDA2 - game::R13), SDA_OFF = int(game::SDA - game::R13);
 
 constexpr int scale_slot(int s) { return s >= 1 && s <= 15 ? s : -1; }  // SCALE holds 1/2, 1/4, ... at 4 * s
@@ -25,6 +26,7 @@ struct Lift {
     std::vector<uint8_t> mem;                 // the image, from MEM1
     game::Image im;
     std::set<uint32_t> entries;               // reached from elsewhere: nothing is known about the registers there
+    std::map<uint32_t, int> fast;             // small functions of ours that need no context (game::FAST)
     std::map<uint32_t, int> waits;            // places of a loop where our code is called first
     std::map<uint32_t, int> soft;             // of these, the ones called only when something waits
     std::map<uint32_t, int> hle;              // our own functions, by the game's address
