@@ -6,9 +6,11 @@ export R=$(cd "$(dirname "$0")/.." && pwd); export O=$R/build; mkdir -p "$O/o"
 export CXX="$PS3DEV/ppu/bin/ppu-g++" AS="$PS3DEV/ppu/bin/ppu-gcc" I="-I$PSL1GHT/ppu/include -I$PSL1GHT/ppu/include/rsx -I$PS3DEV/ppu/include"
 { ls "$R"/ps3/src/*.cpp "$R"/ps3/src/*.S "$R"/ps3/compat/*.c; find "$R/ps3/gx/src" -name '*.c'; } > "$O/part"
 # COUNT_BLOCKS=1: every block of our code counts how often it runs (tools/blocks.pl), for measuring
-gcc() { if [ -n "$COUNT_BLOCKS" ]; then local a=() x; for x; do [ "$x" = -c ] && x=-S; [ "$x" = "$o" ] && x=$o.s; a+=("$x"); done
-    "${a[@]}" && perl "$R/tools/blocks.pl" < "$o.s" > "$o.k.s" && $AS -mcpu=cell -maltivec -c "$o.k.s" -o "$o"; else "$@"; fi; }
+# TRACE_LOADS=1: every load and store notes its address (tools/loads.pl), for the model of the caches
+gcc() { if [ -n "$COUNT_BLOCKS$TRACE_LOADS" ]; then local a=() x; for x; do [ "$x" = -c ] && x=-S; [ "$x" = "$o" ] && x=$o.s; a+=("$x"); done
+    "${a[@]}" && perl "$R/tools/$([ -n "$TRACE_LOADS" ] && echo loads || echo blocks).pl" < "$o.s" > "$o.k.s" && $AS -mcpu=cell -maltivec -c "$o.k.s" -o "$o"; else "$@"; fi; }
 export -f gcc
+[ -n "$TRACE_LOADS" ] && export I="$I -DTRACE_LOADS"
 one() { n=${1##*/ps3/}; o=$O/o/${n//\//_}.o
   case $1 in
     *.S) $AS -mcpu=cell -Wa,-mregnames -c "$1" -o "$o" 2> "$o.err";;

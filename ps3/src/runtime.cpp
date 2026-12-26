@@ -124,8 +124,21 @@ static void reportBlocks(double pictures, unsigned part) {
     if (FILE* f = std::fopen(name, "wb")) { const float p = float(pictures); std::fwrite(&p, 4, 1, f); std::fwrite(__start_blkcnt, 4, n, f); std::fclose(f); }
     std::memset(__start_blkcnt, 0, 4 * n);
 }
+// tools/loads.pl: what our code read and wrote last. The big ring is only in the build that asks for it
+#ifdef TRACE_LOADS
+extern "C" { uint32_t ps3_load_lines[128], ps3_load_at, ps3_loads[0x400000 / 4 + 4] __attribute__((aligned(128))); }
+void ps3_mark_picture() { const uint32_t n = ps3_load_at / 4; ps3_loads[n] = ps3_loads[n + 1] = ~0u; ps3_loads[n + 2] = 0; ps3_load_at = (4 * n + 16) & 0x3FFFFF; }
+static void reportLoads(unsigned part) {
+    char name[96]; snprintf(name, sizeof name, PS3_USRDIR "/debug/loads-%u.bin", part % 4);
+    const uint32_t at = ps3_load_at; if (FILE* f = std::fopen(name, "wb")) { std::fwrite(&at, 4, 1, f); std::fwrite(ps3_loads, 1, 0x400000, f); std::fclose(f); }
+}
+#else
+void ps3_mark_picture() {}
+static void reportLoads(unsigned) {}
+#endif
 void ps3_report_counts(double pictures) {
     if (pictures <= 0) return;
+    static unsigned rings; reportLoads(rings++);
     static unsigned blocks; reportBlocks(pictures, blocks++);
     if (!counting()) return;
     static uint32_t before[13]; double p[13]; for (int i = 0; i < 13; i++) { const uint32_t v = at(CTX + 0x600 + 4 * i); p[i] = double(v - before[i]) / pictures; before[i] = v; }

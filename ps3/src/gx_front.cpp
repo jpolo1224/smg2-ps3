@@ -192,7 +192,7 @@ void pictureDone() {
         if (w > s_slow.whole) std::memcpy(s_slowParts, parts, sizeof parts);
         if (w > s_slow.whole) s_slow = {uint32_t(w), uint32_t(s_idle - idle), uint32_t(g_spu_join_ticks - spu), uint32_t(b - build), uint32_t(g_sg_count - builds), uint32_t(s_draws - drawn), uint32_t(g_flip_wait_ticks - buffer), uint32_t(g_ring_wait_ticks - ring)};
     }
-    s_pictures++; lateDraws = g_ppu_draws; lateVerts = g_ppu_verts;
+    ps3_mark_picture(); s_pictures++; lateDraws = g_ppu_draws; lateVerts = g_ppu_verts;
     at = t; idle = s_idle; spu = g_spu_join_ticks; build = b; builds = g_sg_count; drawn = s_draws; buffer = g_flip_wait_ticks; ring = g_ring_wait_ticks;
 }
 uint32_t s_skipBp[8] = {};  // the registers from 0x49 on, for a copy

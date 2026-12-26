@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""loads.py <loads.bin> <elf> <objdump> [n] [KB of the second cache] [function]: what our own code had to wait for in memory on
+a PS3, from the ring a TRACE_LOADS=1 build writes (tools/loads.pl), through a model of the caches: 32 KB for data (4 ways,
+stores go through), 512 KB shared (8 ways), lines of 128 bytes. The game's own code is not in the ring; it shares both
+caches, so ask with 256 KB as well. 40 cycles from the second cache, 450 from memory; code misses are not in it."""
+import struct, subprocess, sys, bisect
+from collections import defaultdict, OrderedDict
+ring, elf, od = sys.argv[1:4]; N = int(sys.argv[4]) if len(sys.argv) > 4 else 40; KB = int(sys.argv[5]) if len(sys.argv) > 5 else 512; only = sys.argv[6] if len(sys.argv) > 6 else None
+d = open(ring, 'rb').read(); at = struct.unpack_from('>I', d)[0]; d = d[4:]; d = d[at:] + d[:at]
+nm = od.replace('objdump', 'nm'); syms = []
+for l in subprocess.run([nm, '-C', elf], stdout=subprocess.PIPE).stdout.decode('utf-8', 'replace').splitlines():
+    f = l.split(None, 2)
+    if len(f) == 3 and f[1] in 'tTwW' and not f[2].startswith('.L'): syms.append((int(f[0], 16), f[2].lstrip('.')))
+syms.sort(); addr = [s[0] for s in syms]; name = lambda pc: syms[bisect.bisect_right(addr, pc) - 1][1].split('(')[0] or '(anonymous)'
+def data_names():
+    v = []
+    for l in subprocess.run([nm, '-C', '-S', elf], stdout=subprocess.PIPE).stdout.decode('utf-8', 'replace').splitlines():
+        f = l.split(None, 3)
+        if len(f) == 4 and f[2] in 'bBdDrR': v.append((int(f[0], 16), int(f[1], 16), f[3]))
+    return sorted(v)
+D = data_names(); da = [x[0] for x in D]
+def what(a):
+    i = bisect.bisect_right(da, a) - 1
+    if i >= 0 and a < D[i][0] + D[i][1]: return D[i][2]
+    return '%04X....' % (a >> 16)
+class Cache:
+    def __init__(s, size, ways): s.n = size // 128 // ways; s.w = ways; s.s = [OrderedDict() for _ in range(s.n)]
+    def touch(s, line, make=True):
+        q = s.s[line % s.n]
+        if line in q: q.move_to_end(line); return True
+        if make:
+            if len(q) >= s.w: q.popitem(last=False)
+            q[line] = 1
+        return False
+l1, l2 = Cache(32 << 10, 4), Cache(KB << 10, 8); e = [x for x in struct.iter_unpack('>4I', d)]
+marks = [i for i, x in enumerate(e) if x[0] == 0xFFFFFFFF]
+print(len(e), 'entries,', len(marks), 'pictures begin')
+if len(marks) < 2: sys.exit('no whole picture in the ring')
+warm = marks[len(marks) // 2] if len(marks) > 2 else marks[0]; end = marks[-1]; pics = sum(warm <= m < end for m in marks)
+second, memory, place, stores = defaultdict(int), defaultdict(int), defaultdict(int), defaultdict(int); threads = defaultdict(int)
+for i, (a, pc, th, _) in enumerate(e[:end]):
+    if a == 0xFFFFFFFF or not pc: continue
+    st = pc & 1; line = a >> 7; count = i >= warm
+    if st:
+        l1.touch(line, False)
+        if not l2.touch(line) and count: stores[pc & ~1] += 1
+    elif not l1.touch(line):
+        if l2.touch(line):
+            if count: second[pc & ~1] += 1
+        elif count: memory[pc & ~1] += 1; place[(name(pc), what(a))] += 1; threads[th] += 1
+S, M, W = (sum(x.values()) / pics for x in (second, memory, stores))
+print(f'{pics} pictures counted, second cache {KB} KB: a picture {S:.0f} loads from the second cache, {M:.0f} from memory (stores to lines not there {W:.0f}): about {(S * 40 + M * 450) / 3.2e6:.2f} ms; by thread', {hex(k): round(v / pics) for k, v in threads.items()})
+f = defaultdict(lambda: [0, 0, 0])
+for k, t in enumerate((second, memory, stores)):
+    for pc, n in t.items(): f[name(pc)][k] += n / pics
+for n, (s, m, w) in sorted(f.items(), key=lambda x: -(x[1][0] * 40 + x[1][1] * 450))[:N]: print(f'{s * 40 + m * 450:9.0f} cycles  second {s:6.0f}  memory {m:6.0f}  stores {w:6.0f}  {n}')
+print('\nfrom memory, by what is read')
+for (n, w), c in sorted(place.items(), key=lambda x: -x[1])[:N]: print(f'{c / pics:7.0f}  {n:34s} {w}')
+if only:
+    print()
+    for pc, c in sorted(((p, c) for p, c in memory.items() if only in name(p)), key=lambda x: -x[1])[:20]: print(f'{c / pics:7.0f}  {pc:08X} {name(pc)}')
