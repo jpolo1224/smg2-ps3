@@ -3159,7 +3159,7 @@ static int alpha_test_to_gcm(const BPAlphaTest *at, u32 *func, u32 *ref)
     unsigned logic = at->logic & 3u;
 
     /* Alpha runs from 0 to 255, so "at most 255" and "at least 0" are ALWAYS,
-     * "below 0" and "above 255" NEVER. Galaxy 2 asks for (GEQUAL 128) AND
+     * "below 0" and "above 255" NEVER. another game asks for (GEQUAL 128) AND
      * (LEQUAL 255) for everything cut out: leaves, flowers, grass. */
     if ((c0 == 3 && r0 == 255) || (c0 == 6 && r0 == 0)) c0 = 7;
     if ((c0 == 1 && r0 == 0) || (c0 == 4 && r0 == 255)) c0 = 0;
@@ -3942,19 +3942,24 @@ static u16 *batch_indices(GXPrimitive p, u32 first, u32 n, u16 *o)
 }
 
 static u32 rsx_primitive(GXPrimitive p);
+#define GAME_MEMORY_END 0x94000000u                 /* behind it lies the ring the game writes its commands to */
+#ifdef __PS3__
+static int kept_single(const GXState *g, unsigned vat, u32 data_addr, u32 n, u32 vsize, u32 *io_off);
+#endif
 
 /* ---- Small shapes, each in a place of its own ----------------------------
  *
- * Star bits, sparkles, dust and the panes of a menu are four corners each
+ * Sparkles, dust and the panes of a menu are four corners each
  * behind a position matrix of their own. As a job for an SPU and a draw for
  * the RSX, with its constants, one costs the PPE as much as a whole tree, and
- * Galaxy 2 has 400 to 600 in every picture. Their corners are cheaper to
+ * another game has 400 to 600 in every picture. Their corners are cheaper to
  * place right here, eight or so vector operations each, and then all that
  * follow each other with the same material are one draw. */
 #define SMALL_CORNERS 12u
 typedef struct { u8 kind, mode, fmt, pick; u16 off, stride; const u8 *base; vector float scale; } SmallAttr;
 static struct { int valid, ok; u32 cp_gen; unsigned vat, n; SmallAttr a[SPU_VTX_MAX_ATTRS]; } s_small;
 u64 g_small_joined, g_small_begun, g_small_cut[6];
+u64 g_small_no[2][5];                      /* small shapes that go to an SPU after all, out of a list and out of the ring: what they are, their joints, texture places from corners, from directions, format */
 struct { u32 at, n; } g_small_xf[24];      /* the matrix memory whose change ended a shared draw, for the log */
 
 static int small_format(const GXState *g, unsigned vat, u32 addr, u32 vsize)
@@ -4755,7 +4760,26 @@ extern u32 g_draw_info_idx; extern int g_draw_info_arm; extern u32 g_draw_info_m
                 goto decode_done;
             }
         }
+        if (vertex_count <= SMALL_CORNERS) {                /* why it goes alone, for the log */
+            const XFProgramInfo *info = sh->xinfo;
+            unsigned why = !batch_joinable(prim) ? 0 : info->uses_posmtx ? 1 : 4, k9;
+            for (k9 = 0; why == 4 && k9 < info->texgens && k9 < GX_NUM_TEXCOORD; k9++) {
+                const u32 row = g->xf.mem[0x1040 + k9] >> 7 & 0x1Fu;
+                if (row <= 1u) why = 2u + row;
+            }
+            g_small_no[data_addr >= GAME_MEMORY_END][why]++;
+        }
         if (g_tev_carry || g_xf_mat_carry) return;        /* no memory for four corners: there is none for anything */
+        if (!has_pnmtxidx && spu_vtx_active() && kept_single(g, vat, data_addr, vertex_count, vertex_size, &spu_draw_io_off)) {
+            u32 mp = data_addr;
+            unsigned k9;
+            for (k9 = 0; k9 < GX_NUM_TEXCOORD; k9++)
+                if ((g->parser.cp.vcd_lo >> (1 + k9)) & 1u)
+                    texmtx_idx[k9] = mem_read8(mp++) & 0x3Fu;
+            s_spu_dst = NULL;
+            spu_draw_active = 1;
+            goto decode_done;
+        }
         if (spu_vtx_active() && vertex_count > SPU_VTX_MAX_VERTS)
             g_spu_too_big++;
         if (spu_vtx_active()) {
@@ -5438,6 +5462,66 @@ static void kept_ranges(RunKept *e, const SpuVtxJob *j, u32 vsize)
     }
 }
 
+static void kept_begin(void)
+{
+    if (s_kept_frame == s_tex_frame) return;
+    s_kept_frame = s_tex_frame;
+    s_kept_verts = s_kept_looked = 0;
+    kept_picture();
+}
+
+#ifdef __PS3__
+/* One shape alone, out of a list in the game's memory. Many of these are parts of an object that stands in the level a
+ * dozen times: the same list each time behind another matrix, and what is converted does not depend on that. 0: it is
+ * not kept, and goes the usual way. */
+u64 g_kept_single;
+static int kept_single(const GXState *g, unsigned vat, u32 data_addr, u32 n, u32 vsize, u32 *io_off)
+{
+    extern int spu_vtx_submit(const SpuVtxJob *j);
+    const u32 cmd = data_addr - 3u, bytes = 3u + n * vsize;
+    SpuVtxJob job;
+    RunKept *e;
+    if (data_addr >= GAME_MEMORY_END || !n || n > SPU_VTX_MAX_VERTS) return 0;
+    kept_begin();
+    e = kept_find(cmd, bytes, kept_sig(&g->parser.cp, vat));
+    if (!e) return 0;
+    if (e->ready && !e->nr && s_kept_looked < KEPT_LOOKED_A_PICTURE && vtx_build_spu_job(&g->parser.cp, vat, data_addr, 1, 0, &job) == 0) {
+        s_kept_looked += n;
+        kept_ranges(e, &job, vsize);
+    }
+    if (e->ready) {
+        if (e->nr && !kept_clean(e)) {
+            g_kept_changed++;
+            e->ready = 0;
+            e->retry = s_tex_frame + (8u << (e->fails < 7u ? e->fails++ : 7u));
+        } else if (s_tex_frame - e->made < 64u + (e->sig & 31u) || s_kept_verts >= KEPT_VERTS_A_PICTURE) {
+            g_kept_hits++; g_kept_single++;
+            s_kept_live += n;
+            *io_off = e->io_off;
+            return 1;
+        }
+    }
+    if (!e->ready && ((s32)(s_tex_frame - e->retry) < 0 || s_kept_verts >= KEPT_VERTS_A_PICTURE)) return 0;
+    if (!kept_room(e, n, 0)) return 0;
+    e->ready = 0;
+    e->seq = dirty_seq();                   /* before anyone reads the memory */
+    if (vtx_build_spu_job(&g->parser.cp, vat, data_addr, n, (u64)(uintptr_t)e->dst, &job) != 0 || spu_vtx_submit(&job) != 0) {
+        e->retry = s_tex_frame + 600u;
+        return 0;
+    }
+    s_kept_verts += n;
+    e->nr = 0;
+    memset(e->at, 0, sizeof e->at);
+    if (s_kept_looked < KEPT_LOOKED_A_PICTURE) { s_kept_looked += n; kept_ranges(e, &job, vsize); }
+    e->vtot = n; e->itot = 0; e->first_pos = 0;
+    e->made = s_tex_frame;
+    e->ready = 1;
+    g_kept_made++;
+    *io_off = e->io_off;
+    return 1;
+}
+#endif
+
 static void run_issue(void *ctx, const GXState *g, unsigned vat, u32 cmd_addr,
                       u32 cmd_bytes, u32 prims, u32 verts, u32 nidx, u32 vsize)
 {
@@ -5462,8 +5546,8 @@ static void run_issue(void *ctx, const GXState *g, unsigned vat, u32 cmd_addr,
 
     (void)verts; (void)nidx;
     if (prims < 2)
-        goto singly;
-    if (s_kept_frame != s_tex_frame) { s_kept_frame = s_tex_frame; s_kept_verts = s_kept_looked = 0; kept_picture(); }
+        goto singly;                        /* it may stay converted too: kept_single */
+    kept_begin();
     if (!(g->parser.cp.vcd_lo & 1u) && (why = WHY_NO_PLACE, kept = kept_find(cmd_addr, cmd_bytes, kept_sig(&g->parser.cp, vat))) != NULL) {
         if (kept->ready && !kept->nr && s_kept_looked < KEPT_LOOKED_A_PICTURE &&
             vtx_build_spu_job(&g->parser.cp, vat, cmd_addr + kept->first_pos + 3u, 1, 0, &job) == 0) {

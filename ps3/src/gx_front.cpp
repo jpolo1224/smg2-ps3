@@ -42,7 +42,7 @@ void dirty_mark(uint32_t, uint32_t);
 void spu_vtx_join(void);
 void rsx_ring_release(void);
 extern unsigned long long g_spu_join_ticks, g_ring_wait_ticks, g_flip_wait_ticks;
-extern uint64_t g_ring_wraps, g_kept_hits, g_kept_made, g_kept_changed, g_kept_full, g_spu_jobs, g_spu_signals;
+extern uint64_t g_ring_wraps, g_kept_single, g_kept_hits, g_kept_made, g_kept_changed, g_kept_full, g_spu_jobs, g_spu_signals;
 extern uint64_t g_ppu_draws, g_ppu_verts, g_spu_too_big;
 extern uint32_t g_keep_used;
 void gx_render_texture_cost(char* out, unsigned n);
@@ -50,7 +50,7 @@ void gx_render_left(char* to, unsigned size);
 const char* mkw_renderer_profile(); void mkw_prof_parse_begin(); void mkw_prof_parse_end();
 void gx_render_why(char* to, unsigned size, double pictures);
 void vram_state(uint32_t out[4]);
-extern uint64_t g_sg_count, g_sg_ticks[4], g_fp_recolored, g_small_joined, g_small_begun, g_small_cut[6];
+extern uint64_t g_sg_count, g_sg_ticks[4], g_fp_recolored, g_small_joined, g_small_begun, g_small_cut[6], g_small_no[2][5];
 extern struct SmallXf { uint32_t at, n; } g_small_xf[24];
 extern int g_light_report; extern uint32_t g_bp_by[256];
 extern "C" void (*g_fp_say)(const char*, ...); extern int g_ftrace_arm; extern uint32_t g_ftrace_from, g_draw_skip_min, g_draw_skip_max, g_draw_info_idx, g_draw_info_minv, g_draw_info_tex; extern int g_draw_info_arm; int gx_render_dump_copy(unsigned index, void (*say)(const char*, ...));
@@ -461,6 +461,9 @@ void housekeeping() {
           if (phases) { char line[1100]; snprintf(line, sizeof line, "%s", mkw_renderer_profile()); for (char* p = std::strtok(line, "\n"); p; p = std::strtok(nullptr, "\n")) ps3_log("[phase] %s\n", p); } }
         { static uint64_t w[8]; const uint64_t v[8] = {g_small_begun, g_small_joined, g_small_cut[0], g_small_cut[1], g_small_cut[2], g_small_cut[3], g_small_cut[4], 0}; double d[8]; for (unsigned i = 0; i < 8; i++) { d[i] = n ? double(v[i] - w[i]) / double(n) : 0.0; w[i] = v[i]; }
           ps3_log("[gx] small shapes a picture: %.0f begin a draw, %.0f join it; what follows does not join for its colours or textures %.0f, matrices %.0f, format %.0f, size %.0f, else %.0f\n", d[0], d[1], d[2], d[3], d[4], d[5], d[6]); }
+        { static uint64_t w[10]; double d[10]; for (unsigned i = 0; i < 10; i++) { const uint64_t v = g_small_no[i / 5][i % 5]; d[i] = n ? double(v - w[i]) / double(n) : 0.0; w[i] = v; }
+          for (unsigned i = 0; i < 10; i += 5) ps3_log("[gx] small shapes %s that go alone, a picture: kind %.0f, joints %.0f, textures placed by corners %.0f, by directions %.0f, else %.0f\n", i ? "the game writes" : "out of lists", d[i], d[i + 1], d[i + 2], d[i + 3], d[i + 4]); }
+        { static uint64_t was; if (n) ps3_log("[gx] single shapes drawn as they were: %.1f a picture\n", double(g_kept_single - was) / double(n)); was = g_kept_single; }
         { char line[300]; unsigned at = 0; line[0] = 0; for (auto& x : g_small_xf) if (x.n && n && at + 24 < sizeof line) at += unsigned(snprintf(line + at, sizeof line - at, " %x %.1f", unsigned(x.at), double(x.n) / double(n)));
           std::memset(g_small_xf, 0, sizeof g_small_xf); ps3_log("[gx] matrix memory that ended a shared draw, each with how often a picture:%s\n", line); }
         { static uint32_t was[256]; char line[200]; unsigned at = 0; line[0] = 0; uint32_t d[256]; for (unsigned i = 0; i < 256; i++) { d[i] = g_bp_by[i] - was[i]; was[i] = g_bp_by[i]; }
