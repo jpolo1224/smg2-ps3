@@ -2132,12 +2132,19 @@ void rsx_set_vertex_base(struct _gcmCtxData *c, u32 base_offset)
         return;
     /* Raw method: reserve through rsxSetNopCommand so the ring-wrap callback
      * runs if it must, then write over the reservation (see
-     * rsx_emit_raw_defaults). */
-    rsxSetNopCommand(c, 3);
-    c->current -= 3;
-    *c->current++ = (2u << 18) | NV40_VERTEX_DATA_BASE_OFFSET;
-    *c->current++ = base_offset;
-    *c->current++ = 0;                   /* base index */
+     * rsx_emit_raw_defaults). The place is read once: each store to it would
+     * be loaded back at once, 40 cycles a time. */
+    if (c->current + 3 > c->end) {
+        rsxSetNopCommand(c, 3);
+        c->current -= 3;
+    }
+    {
+        u32 *const p = (u32 *)c->current;
+        p[0] = (2u << 18) | NV40_VERTEX_DATA_BASE_OFFSET;
+        p[1] = base_offset;
+        p[2] = 0;                        /* base index */
+        c->current = p + 3;
+    }
 }
 
 /* Label 64: the frame fence. Clear of 65/66.. (presentation) and 255 (the

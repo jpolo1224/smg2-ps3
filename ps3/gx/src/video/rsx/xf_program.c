@@ -724,18 +724,21 @@ void xf_light_constants(const XFState *xf, unsigned light, f32 out[20])
 
 void xf_material_constants(const XFState *xf, f32 material[8], f32 ambient[8])
 {
+    static f32 of[256];                     /* a division each would hold a PS3 up for 30 cycles */
     unsigned c;
+    if (of[255] == 0.0f)
+        for (c = 0; c < 256; c++) of[c] = (f32)c / 255.0f;
     for (c = 0; c < 2; c++) {
-        u32 m = xf->mem[0x100C + c];        /* material: RGBA, top byte first */
-        u32 a = xf->mem[0x100A + c];        /* ambient:  RGBA                 */
-        material[c * 4 + 0] = (f32)((m >> 24) & 0xFFu) / 255.0f;
-        material[c * 4 + 1] = (f32)((m >> 16) & 0xFFu) / 255.0f;
-        material[c * 4 + 2] = (f32)((m >>  8) & 0xFFu) / 255.0f;
-        material[c * 4 + 3] = (f32)( m        & 0xFFu) / 255.0f;
-        ambient[c * 4 + 0]  = (f32)((a >> 24) & 0xFFu) / 255.0f;
-        ambient[c * 4 + 1]  = (f32)((a >> 16) & 0xFFu) / 255.0f;
-        ambient[c * 4 + 2]  = (f32)((a >>  8) & 0xFFu) / 255.0f;
-        ambient[c * 4 + 3]  = (f32)( a        & 0xFFu) / 255.0f;
+        const u32 m = xf->mem[0x100C + c];  /* material: RGBA, top byte first */
+        const u32 a = xf->mem[0x100A + c];  /* ambient:  RGBA                 */
+        material[c * 4 + 0] = of[m >> 24];
+        material[c * 4 + 1] = of[m >> 16 & 0xFFu];
+        material[c * 4 + 2] = of[m >> 8 & 0xFFu];
+        material[c * 4 + 3] = of[m & 0xFFu];
+        ambient[c * 4 + 0] = of[a >> 24];
+        ambient[c * 4 + 1] = of[a >> 16 & 0xFFu];
+        ambient[c * 4 + 2] = of[a >> 8 & 0xFFu];
+        ambient[c * 4 + 3] = of[a & 0xFFu];
     }
 }
 
