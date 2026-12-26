@@ -792,6 +792,7 @@ static struct {
     int ux, uy, uw, uh;         /* viewport transform (unclipped) */
     int vx, vy, vw, vh;         /* its clip rectangle             */
     int sx0, sy0, sw, sh;
+    float z;                    /* depth every point gets, -1: its own */
 } s_view;
 
 /* Called whenever something else has written the viewport or the scissor, so
@@ -818,8 +819,43 @@ static u8  s_vb_loc = 0xFF;
 static u32 s_vb_epoch;
 static unsigned s_cmat_logged;
 
+/* Z textures in their "replace" mode (BP F5): the last texture stage's texel
+ * is the depth written, whatever the shape's own is. The MainLoopFramework
+ * library clears the picture this way, with a shape at the NEAREST depth and a
+ * 4x4 texture that is all FFFFFF; without it everything after is hidden. Only
+ * textures that are one value throughout are done, by flattening the depth
+ * range to that value. Returns -1 for an ordinary shape. */
+static float ztexture_depth(const BPState *bp)
+{
+    static unsigned told;
+    const u32 op = bp->raw[0xF5];
+    const BPTevStage *ts;
+    const BPTexture *t;
+    const u8 *p;
+    unsigned i, n = bp->genmode.num_tev_stages;
+    u32 z;
+    if (!(op & 0xCu))
+        return -1.0f;
+    if (n && n <= BP_MAX_TEV_STAGES && (op & 0xCu) == 8u && (op & 3u) == 2u) {
+        ts = &bp->tev[n - 1u];
+        t = &bp->tex[ts->tex_map & 7u];
+        if (ts->tex_enable && t->width == 4u && t->height == 4u && t->format == 6u && t->address) {
+            p = (const u8 *)mem_ptr(t->address);      /* sixteen times A R, then sixteen times G B */
+            for (i = 1; i < 16u; i++)
+                if (p[i * 2u + 1u] != p[1] || p[32u + i * 2u] != p[32] || p[33u + i * 2u] != p[33]) break;
+            if (i == 16u) {
+                z = ((u32)p[1] << 16 | (u32)p[32] << 8 | p[33]) + (bp->raw[0xF4] & 0xFFFFFFu);
+                return (float)(z & 0xFFFFFFu) / 16777215.0f;
+            }
+        }
+    }
+    if (told++ < 8u) LOG_WARN(LOG_CORE, "a depth texture that is not done: %06x", (unsigned)(op & 0xFFFFFFu));
+    return -1.0f;
+}
+
 static void apply_view_state(gcmContextData *c, const GXState *g)
 {
+    const float zt = ztexture_depth(&g->bp);
     const XFState *xf = &g->xf;
     const BPState *bp = &g->bp;
     float fw = xf->viewport_scale[0] * 2.0f;
@@ -889,7 +925,7 @@ static void apply_view_state(gcmContextData *c, const GXState *g)
     if (s_view.valid && s_view.vx == vx && s_view.vy == vy &&
         s_view.vw == vw && s_view.vh == vh && s_view.sx0 == sx0 &&
         s_view.sy0 == sy0 && s_view.sw == sw && s_view.sh == sh &&
-        s_view.ux == ux && s_view.uy == uy && s_view.uw == uw && s_view.uh == uh)
+        s_view.ux == ux && s_view.uy == uy && s_view.uw == uw && s_view.uh == uh && s_view.z == zt)
         return;                     /* nothing changed: no command words */
 
     {
@@ -898,18 +934,18 @@ static void apply_view_state(gcmContextData *c, const GXState *g)
         /* Still negated: the RSX's window origin is top-left and clip space is
          * bottom-up, exactly as in the frame-wide setup this replaces. */
         scale[1]  = -(f32)uh * 0.5f;
-        scale[2]  =  0.5f;
+        scale[2]  =  zt >= 0.0f ? 0.0f : 0.5f;
         scale[3]  =  0.0f;
         offset[0] =  (f32)ux + (f32)uw * 0.5f;
         offset[1] =  (f32)uy + (f32)uh * 0.5f;
-        offset[2] =  0.5f;
+        offset[2] =  zt >= 0.0f ? zt : 0.5f;
         offset[3] =  0.0f;
         rsxSetViewport(c, (u16)vx, (u16)vy, (u16)vw, (u16)vh, 0.0f, 1.0f,
                        scale, offset);
         rsxSetScissor(c, (u16)sx0, (u16)sy0, (u16)sw, (u16)sh);
     }
 
-    s_view.valid = 1;
+    s_view.valid = 1; s_view.z = zt;
     s_view.ux = ux; s_view.uy = uy; s_view.uw = uw; s_view.uh = uh;
     s_view.vx = vx; s_view.vy = vy; s_view.vw = vw; s_view.vh = vh;
     s_view.sx0 = sx0; s_view.sy0 = sy0; s_view.sw = sw; s_view.sh = sh;
