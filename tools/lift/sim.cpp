@@ -199,12 +199,16 @@ struct Run {
         // jumps through a register find their way in the game's code area; only ours reads it there
         int k = L.at(start); u32 pc = start; pch = HB + L.ins[k].host; int steps = 0;
         u32 sure = ~0u;  // floats that code may count on: after a call only those a function has to keep, and what it gives back
+        u32 regs = ~0u;  // the same for registers: the converter says that nobody reads the others, and here is where that would show
         vector<char> spare; u32 row = HB + L.ins[k].host;  // writes that need not be the same; where the instructions that changed places with each other begin
         try {
             for (; steps < limit; steps++) {
                 where = pc; k = L.at(pc); const Lift::Ins& n = L.ins[k]; if (L.hardware.count(pc) || pc == game::REAL_MODE) throw Out();  /* stood in for: ps3/src/runtime.cpp */ if (L.odd.count("branch out of the code") && false) break;
-                if (stood.count(pc)) throw Out();  /* left to ps3/src/runtime.cpp */ const u32 before = sure; u32 np = guest(pc); { const u32 gi = game::be32(&L.mem[pc - game::MEM1]); sure |= f_writes(gi); if (gi & 1 && (gi >> 26 == 18 || gi >> 26 == 16 || gi >> 26 == 19) && np != pc + 4) sure &= L.flive[k];  /* what the caller no longer needs is saved all the same */ if (gi == 0x4E800020u && np != 0x80000100u) sure &= 0xFFFFC000u | L.after_call; }
-                { D wi(game::be32(&L.mem[pc - game::MEM1])); spare.resize(gw.size(), wi.op == 54 && wi.a == 1 && wi.d >= 14 && !(before >> wi.d & 1)); }  /* a function saves what its caller no longer needs */
+                if (stood.count(pc)) throw Out();  /* left to ps3/src/runtime.cpp */ const u32 before = sure; const u32 wasRegs = regs, me = game::be32(&L.mem[pc - game::MEM1]);
+                { const u32 reads = g_moves(me, false), lost = reads & ~regs; if (reads != ~0u && lost && !L.given[k]) { char x[60]; snprintf(x, 60, "reads r%d, lost in a call", __builtin_ctz(lost)); throw Bad{x}; } }
+                u32 np = guest(pc); regs |= g_moves(me, true); if (me == 0x4E800020u && np != 0x80000100u) regs &= ~0x1FE1u | L.stays[k];
+                { const u32 gi = game::be32(&L.mem[pc - game::MEM1]); sure |= f_writes(gi); if (gi & 1 && (gi >> 26 == 18 || gi >> 26 == 16 || gi >> 26 == 19) && np != pc + 4) sure &= L.flive[k];  /* what the caller no longer needs is saved all the same */ if (gi == 0x4E800020u && np != 0x80000100u) sure &= 0xFFFFC000u | L.after_call; }
+                { D wi(game::be32(&L.mem[pc - game::MEM1])); spare.resize(gw.size(), wi.op == 54 && wi.a == 1 && wi.d >= 14 && !(before >> wi.d & 1)); if (L.given[k] && !(wasRegs >> wi.d & 1) && !spare.empty()) spare.back() = 1; }  /* a function saves what its caller no longer needs */
                 if (!L.whole[k] && np == pc + 4) { pc = np; continue; }  // ours has not done all of this yet
                 u32 end = HB + n.host + 4 * (n.n + (n.wide ? 2 : 0)); int guard = 0;
                 while (pch >= row && pch < end) {
@@ -214,9 +218,10 @@ struct Run {
                     host(w); if (++guard > 60 + int(end - row) / 4) throw Bad{"loop"}; if (ownb) break;
                 }
                 // our link register holds our own addresses
-                for (size_t z = 0; z < gw.size() || z < hw.size(); z++) { if (z >= gw.size() || z >= hw.size()) throw Bad{"number of writes"}; Wr a = gw[z], b = hw[z]; if (a.a >> 8 == 0xCC0080) a.a = 0xCC008000u; if (a.v != b.v && a.n == 4) { int t = L.at(u32(a.v)); if (t >= 0 && HB + L.ins[t].host == b.v) b.v = a.v; else if (a.v == 0x80000100u && b.v == 0xF000) b.v = a.v; } if (spare[z] || (a.a == b.a && a.v == game::SDA && b.v == game::R13)) continue;
+                for (size_t z = 0; z < gw.size() || z < hw.size(); z++) { if (z >= gw.size() || z >= hw.size()) throw Bad{"number of writes"}; Wr a = gw[z], b = hw[z]; if (a.a >> 8 == 0xCC0080) a.a = 0xCC008000u; if (a.v != b.v && a.n == 4) { int t = L.at(u32(a.v)); if (t >= 0 && HB + L.ins[t].host == b.v) b.v = a.v; else if (a.v == 0x80000100u && b.v == 0xF000) b.v = a.v; } if (a.a == 0xCC008000u && b.a == a.a && a.n == 4 && b.n == 4 && fl(u32(a.v)) != fl(u32(a.v)) && fl(u32(b.v)) != fl(u32(b.v))) continue;  /* no number: this program has one way to write it, a PS3 leaves the bits */
+                if (spare[z] || (a.a == b.a && a.v == game::SDA && b.v == game::R13)) continue;
                 if (!(a == b)) { char t[120]; snprintf(t, 120, "write %08X/%d=%llx, ours %08X/%d=%llx", a.a, a.n, (unsigned long long)a.v, b.a, b.n, (unsigned long long)b.v); throw Bad{t}; } } gw.clear(); hw.clear(); spare.clear();
-                for (int r = 0; r < 32; r++) if (r != 2 && r != 13 && u32(g.r[r]) != u32(h.r[r])) { if (u32(g.r[r]) >> 16 == 0xE000 && u32(h.r[r]) == (game::LOCKED_CACHE | u32(g.r[r]) & 0xFFFF)) continue; int t = L.at(u32(g.r[r])); if ((t >= 0 && HB + L.ins[t].host == u32(h.r[r])) || (u32(g.r[r]) == 0x80000100u && u32(h.r[r]) == 0xF000)) continue; char x[90]; snprintf(x, 90, "r%d %08X, ours %016llx", r, u32(g.r[r]), (unsigned long long)h.r[r]); throw Bad{x}; }
+                for (int r = 0; r < 32; r++) if (r != 2 && r != 13 && (L.glive[k] & regs) >> r & 1 && u32(g.r[r]) != u32(h.r[r])) { if (u32(g.r[r]) >> 16 == 0xE000 && u32(h.r[r]) == (game::LOCKED_CACHE | u32(g.r[r]) & 0xFFFF)) continue; int t = L.at(u32(g.r[r])); if ((t >= 0 && HB + L.ins[t].host == u32(h.r[r])) || (u32(g.r[r]) == 0x80000100u && u32(h.r[r]) == 0xF000)) continue; char x[90]; snprintf(x, 90, "r%d %08X, ours %016llx", r, u32(g.r[r]), (unsigned long long)h.r[r]); throw Bad{x}; }
                 for (int r = 0; r < 32; r++) if ((L.flive[k] & sure) >> r & 1 && bits(g.f[r]) != bits(h.f[r])) { char x[90]; snprintf(x, 90, "f%d %g, ours %g", r, g.f[r], h.f[r]); throw Bad{x}; }
                 if (g.cr != h.cr) { char x[60]; snprintf(x, 60, "cr %08X, ours %08X", g.cr, h.cr); throw Bad{x}; } if (g.ca != h.ca) throw Bad{"carry"}; if (u32(g.ctr) == ~0u) throw Out(); if (u32(g.ctr) != u32(h.ctr) && L.at(u32(g.ctr)) < 0) throw Bad{"ctr"}; if (h.ctr >> 32) throw Bad{"ctr, top half"};
                 if (h.r[1] >> 32) throw Bad{"stack pointer"}; if (h.r[13] != game::R13) throw Bad{"r13"};

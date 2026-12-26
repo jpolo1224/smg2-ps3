@@ -17,11 +17,13 @@ constexpr uint32_t AT = 0x807E3200u, SIZE = 0xD00;
 constexpr int BASE = int(AT - game::R13);
 constexpr int PS1 = BASE, SPILL = BASE + 0x100, LR = BASE + 0x120, HLE = BASE + 0x128, TRAP = BASE + 0x12C, FIFO = BASE + 0x130, MSR = BASE + 0x134, ONE = BASE + 0x138, HOST_SP = BASE + 0x13C, HOST_TOC = BASE + 0x140, HOST_TLS = BASE + 0x144, T0 = BASE + 0x148, T1 = BASE + 0x150, PEND = BASE + 0x158, LIMIT = BASE + 0x160, SCALE = BASE + 0x180, UPSCALE = BASE + 0x1C0 /* 16 floats each: 1 / 2^n, 2^n */, SPR = BASE + 0x200, DYN = BASE + 0x3C0 /* per format: 1 / 2^n, 2^n */;
 }
+namespace ctx { constexpr int FLOATS = BASE + 0x680; }  // 16 on their way to the graphics fifo
 namespace ctx { constexpr int FAST = BASE + 0x648; }  // where ps3_fast_entry lies (glue.S)
 constexpr int SDA2_OFF = int(game::SDA2 - game::R13), SDA_OFF = int(game::SDA - game::R13);
 
 constexpr int scale_slot(int s) { return s >= 1 && s <= 15 ? s : -1; }  // SCALE holds 1/2, 1/4, ... at 4 * s
 
+uint32_t g_moves(uint32_t w, bool sets);  // the whole-number registers an instruction reads, or sets (~0: not known which it reads)
 struct Lift {
     std::vector<uint8_t> mem;                 // the image, from MEM1
     game::Image im;
@@ -42,6 +44,8 @@ struct Lift {
     std::set<uint32_t> hardware;              // instructions that touch the Wii's hardware or its uncached view of memory, which we stand in for
     std::set<uint32_t> keeps;                 // the game's variables that hold the address of a hardware register
     std::vector<uint32_t> flive;               // per instruction: the floats still needed after it; others may hold something of ours
+    std::vector<uint32_t> glive, stays;       // the same for whole-number registers; what a function leaves alone for its caller
+    std::vector<char> given;                  // where printf and the like put away what they may have been given
     uint32_t after_call = 0, after_call2 = 0;  // floats (and second halves) that some code reads after a call, besides those a function has to keep
     std::vector<uint8_t> save;                // per instruction: part of saving or restoring a whole float register
     bool load(const std::string& disc);
