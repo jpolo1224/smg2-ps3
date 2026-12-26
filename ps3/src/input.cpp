@@ -2,6 +2,7 @@
 // library, KPADReadEx, and hears of new ones through callbacks. That function is ours, and so is every function of the
 // driver underneath that the game or the library calls: the driver itself is never started.
 // What a record holds follows Faceship (crates/input/src/kpad.rs and game/app/src/remote.rs, GPL-3.0).
+#include "menu.h"
 #include "ps3_runtime.h"
 #include <algorithm>
 #include <cmath>
@@ -19,9 +20,14 @@ bool s_here, s_taken, s_motor; padData s_pad; uint32_t s_extension; int s_told; 
 bool good(uint32_t channel) { return channel == 0 && s_told; }
 void answer(uint32_t function, uint32_t channel, int32_t result) { if (function) kernel_call(function, channel, uint32_t(result)); }
 
+// Is one of the buttons held that do this?
+bool does(int act) {
+    const padData& p = s_pad; const auto is = [&](unsigned on, int button) { return on && set[button] == act; };
+    return is(p.BTN_CROSS, S_CROSS) || is(p.BTN_CIRCLE, S_CIRCLE) || is(p.BTN_SQUARE, S_SQUARE) || is(p.BTN_TRIANGLE, S_TRIANGLE) || is(p.BTN_L1, S_L1) || is(p.BTN_R1, S_R1) || is(p.BTN_L2, S_L2) || is(p.BTN_R2, S_R2);
+}
 uint32_t buttons() {
     const padData& p = s_pad; uint32_t b = 0; if (p.len <= 0) return 0;
-    if (p.BTN_CROSS) b |= A; if (p.BTN_CIRCLE || p.BTN_R1 || p.BTN_R2) b |= B; if (p.BTN_L1 || p.BTN_L2) b |= Z; if (p.BTN_TRIANGLE) b |= C;
+    if (does(ACT_A)) b |= A; if (does(ACT_B)) b |= B; if (does(ACT_Z)) b |= Z; if (does(ACT_C)) b |= C;
     if (p.BTN_START) b |= PLUS; if (p.BTN_SELECT) b |= MINUS;
     if (p.BTN_UP) b |= UP; if (p.BTN_DOWN) b |= DOWN; if (p.BTN_LEFT) b |= LEFT; if (p.BTN_RIGHT) b |= RIGHT;
     return b;
@@ -29,8 +35,8 @@ uint32_t buttons() {
 // A round stick with a dead middle, -1 to 1
 void stick(unsigned x, unsigned y, float* out) {
     const float a = (int(x & 255) - 128) / 127.0f, b = (127 - int(y & 255)) / 127.0f, l = sqrtf(a * a + b * b); out[0] = out[1] = 0;
-    if (s_pad.len <= 0 || l < 0.18f) return;
-    const float k = std::min((l - 0.18f) / 0.74f, 1.0f) / l; out[0] = a * k; out[1] = b * k;
+    const float dead = set[S_DEAD] / 100.0f; if (s_pad.len <= 0 || l < dead) return;
+    const float k = std::min((l - dead) / (0.92f - dead), 1.0f) / l; out[0] = a * k; out[1] = b * k;
 }
 
 // ---- the library's records, 240 bytes each: 200 of them a second
@@ -54,10 +60,11 @@ int records(uint32_t to, int most) {  // the newest first
     if (repeats(held, pressed, released, n)) held |= REPEATS;
     float move[2], point[2]; stick(s_pad.ANA_L_H, s_pad.ANA_L_V, move); stick(s_pad.ANA_R_H, s_pad.ANA_R_V, point);
     // the right stick moves the pointer, slowly near its middle; pressing it puts the pointer back there
-    const float speed = 0.5f + 1.7f * sqrtf(point[0] * point[0] + point[1] * point[1]), x0 = s.x, y0 = s.y;
+    if (set[S_POINTER_TURNED]) point[1] = -point[1];
+    const float speed = (0.5f + 1.7f * sqrtf(point[0] * point[0] + point[1] * point[1])) * float(set[S_POINTER]) / 100.0f, x0 = s.x, y0 = s.y;
     s.x = std::clamp(s.x + point[0] * speed * dt, -1.0f, 1.0f); s.y = std::clamp(s.y - point[1] * speed * dt, -1.0f, 1.0f);
     const bool centre = s_pad.len > 0 && s_pad.BTN_R3; if (centre) s.x = s.y = 0;
-    const bool shake = s_pad.len > 0 && s_pad.BTN_SQUARE; if (shake && !s.shook) s.since = std::max(s.since, SHAKE_AGAIN - n);
+    const bool shake = s_pad.len > 0 && does(ACT_SHAKE); if (shake && !s.shook) s.since = std::max(s.since, SHAKE_AGAIN - n);
     s.shook = shake; float px = x0, py = y0;
     for (int i = 0; i < n; i++) {
         const uint32_t r = to + 240 * (n - 1 - i); std::memset(ram(r), 0, 240); float* const f = &at<float>(r);
@@ -105,17 +112,45 @@ bool played() {
     return true;
 }
 }
+// Select and Start together open the settings. The game is told of Start alone, if it is not paused already, and of nothing else
+// while they are open.
+namespace {
+bool paused() {  // is the game's scene in the state of its pause menu, or about to be?
+    const auto follow = [](uint32_t p, uint32_t o) { return inRam(p, o + 4) ? at(p + o) : 0; };
+    const uint32_t state = follow(follow(follow(at(GAME), 0x24), 300), 4), next = follow(state, 8);
+    return (next ? next : follow(state, 4)) == 0x807D5314u;
+}
+void settingsMenu() {
+    static int since; static bool swallow, pause; const padData p = s_pad; const bool both = p.len > 0 && p.BTN_SELECT && p.BTN_START;
+    unsigned m = both ? M_OPEN : 0;
+    if (p.len > 0) {
+        const int x = int(p.ANA_L_H & 255) - 128, y = int(p.ANA_L_V & 255) - 128;
+        if (p.BTN_UP || y < -70) m |= M_UP; if (p.BTN_DOWN || y > 70) m |= M_DOWN; if (p.BTN_LEFT || x < -70) m |= M_LEFT; if (p.BTN_RIGHT || x > 70) m |= M_RIGHT;
+        if (p.BTN_CROSS) m |= M_OK; if (p.BTN_CIRCLE) m |= M_BACK; if (p.BTN_L1) m |= M_PREV; if (p.BTN_R1) m |= M_NEXT;
+    }
+    const bool was = menu_open; menu_input(m); if (menu_open && !was) since = 0;
+    if (menu_open || was) swallow = true; else if (!m && !p.BTN_START && !p.BTN_SELECT) swallow = false;  // what closed it is not the game's
+    if (!swallow) return;
+    std::memset(&s_pad, 0, sizeof s_pad); s_pad.len = p.len; s_pad.ANA_L_H = s_pad.ANA_L_V = s_pad.ANA_R_H = s_pad.ANA_R_V = 128;
+    if (!menu_open) return;
+    if (since == 6) pause = !paused();
+    if (pause && since >= 6 && since < 12) s_pad.BTN_START = 1;
+    if (since < 12) since++;
+}
+}
 // Once for every refresh
 void input_field() {
     static bool begun; if (!begun) { begun = true; ps3_log("[pad] controllers: %x\n", unsigned(ioPadInit(7))); }
-    static padInfo info; static padData now; if (ioPadGetInfo(&info)) return;
+    static padInfo info; static padData now, real; if (ioPadGetInfo(&info)) return;
     s_taken = info.info & 1; int n = -1; for (int i = 0; i < 7; i++) if (info.status[i] & 1) { n = i; break; }
-    if ((n >= 0) != s_here) { s_here = n >= 0; std::memset(&s_pad, 0, sizeof s_pad); ps3_log("[pad] controller %s\n", s_here ? "here" : "gone"); }
-    if (played()) { s_taken = false; return; }
+    if ((n >= 0) != s_here) { s_here = n >= 0; std::memset(&s_pad, 0, sizeof s_pad); real = s_pad; ps3_log("[pad] controller %s\n", s_here ? "here" : "gone"); }
+    if (played()) { s_taken = false; settingsMenu(); return; }
     if (n < 0) return;
-    if (ioPadGetData(n, &now) == 0 && now.len > 0) s_pad = now;
+    if (ioPadGetData(n, &now) == 0 && now.len > 0) real = now;
+    s_pad = real;
     if (s_taken) std::memset(&s_pad, 0, sizeof s_pad);
-    static bool motor; if (motor != (s_motor && !s_taken)) { motor = !motor; padActParam a; std::memset(&a, 0, sizeof a); a.small_motor = motor; a.large_motor = motor ? 160 : 0; ioPadSetActDirect(n, &a); }
+    settingsMenu();
+    static bool motor; if (motor != (s_motor && !s_taken && !menu_open && set[S_RUMBLE])) { motor = !motor; padActParam a; std::memset(&a, 0, sizeof a); a.small_motor = motor; a.large_motor = motor ? 160 * set[S_RUMBLE_SIZE] / 100 : 0; ioPadSetActDirect(n, &a); }
 }
 #define GIVE(v) { c.gpr[3] = uint32_t(v); return false; }
 // (channel, records, how many there is room for, where the result goes)

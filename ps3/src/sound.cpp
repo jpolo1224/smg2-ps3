@@ -86,3 +86,4 @@ void sound_push(const uint8_t* data, uint32_t bytes) {
     push(bytes / 4, [s](size_t i, int16_t* f) { f[0] = s[i * 2 + 1]; f[1] = s[i * 2]; });
 }
 uint32_t ps3_sound_gaps() { return s_gaps; }
+void ps3_sound_volume(float gain) { s_gain.store(gain); }

@@ -2,6 +2,7 @@
 // two mailboxes and is told when each is done; ours are worked on by threads of their own.
 #include "ps3_runtime.h"
 #include "ios.h"
+#include "menu.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -213,14 +214,19 @@ void makeSettings() {
     char p[96]; snprintf(p, sizeof p, "/title/%08x/%08x/data", unsigned(TITLE_HIGH), unsigned(titleLow())); makeDirs(host(p)); makeDirs(host("/tmp"));
     std::vector<uint8_t> items; std::vector<uint16_t> places;
     auto item = [&](int type, const char* n, std::vector<uint8_t> v) { places.push_back(uint16_t(items.size())); items.push_back(uint8_t(type << 5 | (strlen(n) - 1))); items.insert(items.end(), n, n + strlen(n)); if (type == 2) items.push_back(uint8_t(v.size() - 1)); if (type == 1) { items.push_back(uint8_t((v.size() - 1) >> 8)); items.push_back(uint8_t(v.size() - 1)); } items.insert(items.end(), v.begin(), v.end()); };
-    item(3, "IPL.AR", {1}); item(3, "IPL.LNG", {1}); item(3, "IPL.SND", {1}); item(3, "IPL.PGS", {1}); item(3, "IPL.E60", {1}); item(3, "IPL.DH", {0}); item(3, "IPL.SSV", {0});
+    item(3, "IPL.AR", {1}); item(3, "IPL.LNG", {uint8_t(settings_language())}); item(3, "IPL.SND", {1}); item(3, "IPL.PGS", {1}); item(3, "IPL.E60", {1}); item(3, "IPL.DH", {0}); item(3, "IPL.SSV", {0});
     item(7, "IPL.CD", {1}); item(7, "IPL.EULA", {1}); item(5, "IPL.CB", {0, 0, 0, 0}); item(5, "IPL.INC", {0, 0, 0, 8}); item(5, "IPL.FRC", {0, 0, 0, 0x28}); item(2, "IPL.IDL", {0, 0}); item(3, "IPL.UPT", {2});
     item(1, "IPL.NIK", std::vector<uint8_t>(22, 0)); item(5, "BT.SENS", {0, 0, 0, 3}); item(3, "BT.SPKV", {0x59}); item(3, "BT.MOT", {1}); item(3, "BT.BAR", {1});
     std::vector<uint8_t> all(0x4000, 0); std::memcpy(all.data(), "SCv0", 4); const uint16_t n = uint16_t(places.size()), head = uint16_t(6 + 2 * (n + 1));
     auto half = [&](size_t o, uint16_t v) { all[o] = uint8_t(v >> 8); all[o + 1] = uint8_t(v); };
     half(4, n); for (int i = 0; i < n; i++) half(6 + 2 * i, uint16_t(places[i] + head)); half(6 + 2 * n, uint16_t(items.size() + head));
     std::copy(items.begin(), items.end(), all.begin() + head); std::memcpy(all.data() + 0x3FFC, "SCed", 4);
-    if (!exists(host("/shared2/sys/SYSCONF"))) if (FILE* f = fopen(NAND "/shared2/sys/SYSCONF", "wb")) { fwrite(all.data(), 1, all.size(), f); fclose(f); }
+    if (FILE* f = fopen(NAND "/shared2/sys/SYSCONF", "rb+")) {  // the language may be another than the last time
+        std::vector<char> b(0x4000); const size_t got = fread(b.data(), 1, b.size(), f); static const char name[] = "IPL.LNG"; const char now = char(settings_language());
+        const size_t p = size_t(std::search(b.begin(), b.begin() + got, name, name + 7) - b.begin());
+        if (p + 7 < got && b[p + 7] != now) { fseek(f, long(p) + 7, SEEK_SET); fputc(now, f); }
+        fclose(f);
+    } else if (FILE* f = fopen(NAND "/shared2/sys/SYSCONF", "wb")) { fwrite(all.data(), 1, all.size(), f); fclose(f); }
     // where the console is from: the game reads this from memory, scrambled
     static const char text[] = "AREA=USA\r\nMODEL=RVL-001(USA)\r\nDVD=0\r\nMPCH=0x7FFE\r\nCODE=LU\r\nSERNO=123456789\r\nVIDEO=NTSC\r\nGAME=US\r\n";
     uint32_t key = 0x73B5DBFAu; for (uint32_t i = 0; i < 256; i++) { at<uint8_t>(0x80003800u + i) = uint8_t((i < sizeof text - 1 ? text[i] : 0) ^ key); key = key << 1 | key >> 31; }

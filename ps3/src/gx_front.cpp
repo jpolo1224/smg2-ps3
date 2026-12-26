@@ -3,6 +3,7 @@
 // After gx_hw.cpp of mkwps3 by rooklz (https://github.com/rooklz/mkwps3), GPL-3.0.
 #include "game_image.h"
 #include "gx_front.h"
+#include "menu.h"
 #include "ps3_runtime.h"
 #include <atomic>
 #include <cstdio>
@@ -247,7 +248,7 @@ void joinForGame() { const unsigned long long t = g_spu_join_ticks; spu_vtx_join
 uint32_t s_later = 0;
 void showNow() {
     const uint32_t w = s_later; s_later = 0;
-    if (!s_skip.now) mkw_sink_load_bp(nullptr, w);
+    if (!s_skip.now) { menu_play(); mkw_sink_load_bp(nullptr, w); }
     pictureDone(); skipPicture();
 }
 inline void before() { if (s_later) showNow(); }
@@ -258,7 +259,7 @@ void loadBp(uint32_t w) {
     if (w >> 24 == 0x52) {
         if (w & 0x4000) { s_later = w; return; }
         skipCopy(w);
-        if (!s_skip.now) mkw_sink_load_bp(nullptr, w);
+        if (!s_skip.now) { menu_play(); mkw_sink_load_bp(nullptr, w); }
         return;
     }
     mkw_sink_load_bp(nullptr, w);

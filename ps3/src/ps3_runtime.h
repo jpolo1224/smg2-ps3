@@ -63,4 +63,5 @@ void input_field();
 void sound_start(uint32_t rate);
 void sound_push(const uint8_t* bigEndianRightLeft, uint32_t bytes);
 void ps3_sound_quiet();
+void ps3_sound_volume(float gain);
 uint32_t ps3_sound_gaps();
