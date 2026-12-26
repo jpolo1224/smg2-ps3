@@ -841,9 +841,21 @@ static float ztexture_depth(const BPState *bp)
 
 static void apply_view_state(gcmContextData *c, const GXState *g)
 {
-    const float zt = ztexture_depth(&g->bp);
     const XFState *xf = &g->xf;
     const BPState *bp = &g->bp;
+    /* What all of this comes from. Nearly every shape has what the one before had, and then there is nothing to do. */
+    static u32 from[11];
+    const u32 *const v_ = xf->mem + XF_VIEWPORT, *const r_ = bp->raw;
+    if (s_view.valid && !(r_[0xF5] & 0xCu) && from[0] == v_[0] && from[1] == v_[1] && from[2] == v_[3] && from[3] == v_[4] &&
+        from[4] == r_[BP_SCISSOR_TL] && from[5] == r_[BP_SCISSOR_BR] && from[6] == r_[BP_SCISSOR_OFFSET] &&
+        from[7] == (rsx_efb_width() << 16 | rsx_efb_height()) && from[8] == (g_rsx.width << 16 | g_rsx.height) &&
+        from[9] == (s_efb_w << 16 | s_efb_h) && from[10] == (u32)g_gx_state_mask)
+        return;
+    #define VIEW_FROM() do { from[0] = v_[0]; from[1] = v_[1]; from[2] = v_[3]; from[3] = v_[4]; from[4] = r_[BP_SCISSOR_TL];      \
+        from[5] = r_[BP_SCISSOR_BR]; from[6] = r_[BP_SCISSOR_OFFSET]; from[7] = rsx_efb_width() << 16 | rsx_efb_height();             \
+        from[8] = g_rsx.width << 16 | g_rsx.height; from[9] = s_efb_w << 16 | s_efb_h; from[10] = (u32)g_gx_state_mask;              \
+        if (r_[0xF5] & 0xCu) from[10] = ~from[10]; } while (0)       /* a depth out of a texture: work it out again */
+    const float zt = ztexture_depth(&g->bp);
     float fw = xf->viewport_scale[0] * 2.0f;
     float fh = xf->viewport_scale[1] * -2.0f;
     /* The scissor offset moves the whole picture on its way into the EFB, the
@@ -914,8 +926,10 @@ static void apply_view_state(gcmContextData *c, const GXState *g)
     if (s_view.valid && s_view.vx == vx && s_view.vy == vy &&
         s_view.vw == vw && s_view.vh == vh && s_view.sx0 == sx0 &&
         s_view.sy0 == sy0 && s_view.sw == sw && s_view.sh == sh &&
-        s_view.ux == ux && s_view.uy == uy && s_view.uw == uw && s_view.uh == uh && s_view.z == zt)
+        s_view.ux == ux && s_view.uy == uy && s_view.uw == uw && s_view.uh == uh && s_view.z == zt) {
+        VIEW_FROM();
         return;                     /* nothing changed: no command words */
+    }
 
     {
         f32 scale[4], offset[4];
@@ -934,7 +948,7 @@ static void apply_view_state(gcmContextData *c, const GXState *g)
         rsxSetScissor(c, (u16)sx0, (u16)sy0, (u16)sw, (u16)sh);
     }
 
-    s_view.valid = 1; s_view.z = zt;
+    s_view.valid = 1; s_view.z = zt; VIEW_FROM();
     s_view.ux = ux; s_view.uy = uy; s_view.uw = uw; s_view.uh = uh;
     s_view.vx = vx; s_view.vy = vy; s_view.vw = vw; s_view.vh = vh;
     s_view.sx0 = sx0; s_view.sy0 = sy0; s_view.sw = sw; s_view.sh = sh;

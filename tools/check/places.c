@@ -23,7 +23,7 @@ int main(void)
             if (v[i] == g->xf.mem[a]) continue;
             if (a == 0x100C) m = 1; else if (!(a < 120 || (a >= 0x400 && a < 0x460))) r = 1;
         }
-        gx_state_load_xf(g, addr, v, n);
+        { u32 w[16]; for (i = 0; i < n; i++) w[i] = __builtin_bswap32(v[i]); gx_state_load_xf(g, addr, w, n); }   /* as the game writes them, high byte first */
         for (i = 0; i < n; i++) if (g->xf.mem[addr + i] != v[i]) { printf("not written\n"); return 1; }
         if ((r && rest == g_xf_rest_generation) || (m && mat == g_xf_mat_generation)) missed++;
         if (m && !r && rest != g_xf_rest_generation) needless++;

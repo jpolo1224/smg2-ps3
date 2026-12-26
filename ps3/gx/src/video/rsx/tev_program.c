@@ -1191,14 +1191,10 @@ static unsigned tev_colors_read(const BPState *bp, unsigned stages);
 
 int tev_carried_value(const BPState *bp, u32 *rgba)
 {
-    const float *v = bp->tev_reg[1];
-    u32 r = 0;
-    unsigned c;
-    for (c = 0; c < 4u; c++) {
-        if (!(v[c] >= 0.0f && v[c] <= 1.0f)) return 0;
-        r = r << 8 | (u32)(v[c] * 255.0f + 0.5f);
-    }
-    *rgba = r;
+    /* From the registers as written, eleven bits with a sign each: a colour that is within 0..255 has the upper three clear. */
+    const u32 ra = bp->tev_last[0][2], bg = bp->tev_last[0][3];
+    if ((ra | bg) & 0x700700u) return 0;
+    *rgba = (ra & 0xFFu) << 24 | (bg >> 12 & 0xFFu) << 16 | (bg & 0xFFu) << 8 | (ra >> 12 & 0xFFu);
     return 1;
 }
 
@@ -1579,7 +1575,7 @@ static unsigned tev_colors_read(const BPState *bp, unsigned stages)
 /* The program without the values of its colours, for counting. */
 u64 g_tev_shape;
 
-u64 tev_state_hash(const BPState *bp)
+static u64 tev_state_hash_full(const BPState *bp)
 {
     /* FNV-1a: cheap, and good enough for a cache key whose collisions would
      * merely produce a recompile rather than a wrong program -- because the
@@ -1700,4 +1696,58 @@ u64 tev_state_hash(const BPState *bp)
 
     #undef MIX
     return h;
+}
+
+/* The same, remembered for the registers it comes from. A material comes back with every picture, and working the key out
+ * takes a PS3 a thousand cycles. The registers are kept and compared whole, so what is found is always right; registers
+ * the program does not read may differ and are then only looked at once more. */
+u64 tev_state_hash(const BPState *bp)
+{
+    #define TEV_KNOWN 512u
+    static struct { u64 w[36], key, shape; } s_known[TEV_KNOWN];
+    const unsigned stages = bp_tev_stage_count(bp);
+    const u32 *const raw = bp->raw;
+    u64 head[4], h = 0;
+    unsigned k9 = 0, i, n, same = 1;
+    typeof(&s_known[0]) e;
+
+    if (bp->genmode.num_indstages || stages > BP_MAX_TEV_STAGES)
+        return tev_state_hash_full(bp);
+    head[0] = (u64)(stages | bp->genmode.num_texgens << 8 | bp->genmode.num_colorchans << 16 |
+                    (tev_writes_const_alpha(bp, &k9) ? 1u << 24 : 0u)) << 32 | (u32)g_tev_proj_coords;
+    head[1] = (u64)g_tev_intensity_maps << 32 | (u32)g_gx_state_mask;
+    head[2] = (u64)(raw[BP_FOGPARAM3] >> 21 & 7u) << 56 | (u64)(g_tev_carry != 0) << 48 | (u64)((u32)g_tev_show_mode & 0xFFFFu) << 32 | (raw[BP_FOGCOLOR] & 0xFFFFFFu) |
+              (head[0] >> 56 & 1u ? k9 << 24 : 0u);
+    head[3] = (u64)((raw[0x80] & 15u) | (raw[0x81] & 15u) << 4 | (raw[0x82] & 15u) << 8 | (raw[0x83] & 15u) << 12) << 32 |
+              ((raw[0xA0] & 15u) | (raw[0xA1] & 15u) << 4 | (raw[0xA2] & 15u) << 8 | (raw[0xA3] & 15u) << 12);
+    /* registers in pairs: the stages', the maps and coordinates they take, the constants they choose, the colours */
+    #define EACH(DO) do {                                                                              \
+        const u64 *const env = (const u64 *)&raw[BP_TEV_COLOR_ENV], *const ref = (const u64 *)&raw[BP_TEV_REF], \
+                  *const sel = (const u64 *)&raw[BP_TEV_KSEL], *const reg = (const u64 *)bp->tev_last;  \
+        n = 0;                                                                                         \
+        DO(head[0]); DO(head[1]); DO(head[2]); DO(head[3]);                                            \
+        DO(sel[0]); DO(sel[1]); DO(sel[2]); DO(sel[3]);                                                \
+        DO(reg[0]); DO(g_tev_carry ? 0u : reg[1]); DO(reg[2]); DO(reg[3]);                             \
+        DO(reg[4]); DO(reg[5]); DO(reg[6]); DO(reg[7]);                                                \
+        for (i = 0; i < stages; i++) DO(env[i]);                                                       \
+        for (i = 0; i < (stages + 3u) >> 2; i++) DO(ref[i]);                                           \
+    } while (0)
+    #define MIX(v) do { h += (v); h ^= h >> 23; h += h << 9; n++; } while (0)
+    #define CMP(v) do { same &= e->w[n] == (v); n++; } while (0)
+    #define PUT(v) do { e->w[n++] = (v); } while (0)
+    EACH(MIX);
+    h ^= h >> 32;
+    e = &s_known[(h ^ h >> 11) & (TEV_KNOWN - 1u)];
+    EACH(CMP);
+    if (same) {
+        g_tev_shape = e->shape;
+        return e->key;
+    }
+    EACH(PUT);
+    e->key = tev_state_hash_full(bp); e->shape = g_tev_shape;
+    return e->key;
+    #undef EACH
+    #undef MIX
+    #undef CMP
+    #undef PUT
 }

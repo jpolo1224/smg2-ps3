@@ -194,6 +194,14 @@ void gx_state_load_xf(GXState *g, u16 addr, const void *from, unsigned count)
     }
     if (count > 16u)
         return;                         /* a load has sixteen at most */
+    if ((u32)addr + count <= XF_MEM_SIZE) {     /* the same again? Before anything is copied */
+        const u32 *const have = g->xf.mem + addr;
+        u32 other = 0;
+        for (unsigned k = 0; k < count; k++)
+            other |= have[k] ^ dol_be32((const u8 *)from + k * 4u);
+        if (!other)
+            return;
+    }
     for (unsigned k = 0; k < count; k++)
         values[k] = dol_be32((const u8 *)from + k * 4u);
     if (xf_unchanged(g, addr, values, count))

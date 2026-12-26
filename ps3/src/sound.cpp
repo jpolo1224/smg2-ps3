@@ -1,16 +1,18 @@
 // Sound: the game mixes 32000 frames a second in blocks of 3 ms, the console plays 48000. A ring lies between them.
 // Based on mkwps3's audio_backend_ps3.cpp (rooklz, GPL-3.0).
 #include "ps3_runtime.h"
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <pthread.h>
 #include <unistd.h>
 #include <audio/audio.h>
 #include <sys/thread.h>
+#include <altivec.h>
 
 namespace {
 constexpr uint32_t FRAMES = 1u << 14, READY = 1600, MOST = 6400;  // of the game's: 50 ms before it starts, 200 at most
-int16_t s_ring[FRAMES][2];
+int16_t s_ring[FRAMES][2] __attribute__((aligned(16)));
 std::atomic<uint32_t> s_in{0}, s_out{0}, s_rate{32000}, s_gaps{0};
 std::atomic<float> s_gain{1.0f};
 std::atomic<bool> s_muted{false}, s_up{false};
@@ -30,10 +32,18 @@ void* play(void*) {
         // the two clocks are never quite alike: a little faster when much is waiting, a little slower when it runs low
         const float step = s_rate.load() / 48000.0f * (have > READY * 2 ? 1.004f : have < READY / 2 ? 0.996f : 1.0f);
         const float gain = s_muted ? 0.0f : s_gain.load() / 32768.0f;
+        // The samples as floats, all at once: one at a time each goes through memory, and a PS3 waits for that every time
+        static float of[AUDIO_BLOCK_SAMPLES * 2 + 16][2] __attribute__((aligned(16)));
+        const uint32_t first = tail & ~3u, most = (std::min<uint32_t>(have, AUDIO_BLOCK_SAMPLES * 2) + (tail - first) + 3) / 4;
+        if (playing) for (uint32_t k = 0; k < most; k++) {
+            const __vector signed short v = vec_ld(0, s_ring[(first + k * 4) % FRAMES]);
+            vec_st(vec_ctf(vec_unpackh(v), 0), 0, of[k * 4]); vec_st(vec_ctf(vec_unpackl(v), 0), 0, of[k * 4 + 2]);
+        }
+        const float (*from)[2] = of + (tail - first); const uint32_t began = tail;
         for (int i = 0; i < AUDIO_BLOCK_SAMPLES; i++) {
             if (playing && have < 2) { playing = false; s_gaps++; }
             if (!playing) { out[i * 2] = out[i * 2 + 1] = 0; continue; }
-            const int16_t *a = s_ring[tail % FRAMES], *b = s_ring[(tail + 1) % FRAMES];
+            const float *a = from[tail - began], *b = a + 2;
             out[i * 2] = (a[0] + (b[0] - a[0]) * at) * gain; out[i * 2 + 1] = (a[1] + (b[1] - a[1]) * at) * gain;
             for (at += step; at >= 1 && have >= 2; at -= 1) { tail++; have--; }
         }
