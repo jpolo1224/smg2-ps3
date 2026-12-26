@@ -47,7 +47,7 @@ extern uint64_t g_ppu_draws, g_ppu_verts, g_spu_too_big;
 extern uint32_t g_keep_used;
 void gx_render_texture_cost(char* out, unsigned n);
 void gx_render_left(char* to, unsigned size);
-const char* mkw_renderer_profile();
+const char* mkw_renderer_profile(); void mkw_prof_parse_begin(); void mkw_prof_parse_end();
 void gx_render_why(char* to, unsigned size, double pictures);
 void vram_state(uint32_t out[4]);
 extern uint64_t g_sg_count, g_sg_ticks[4], g_fp_recolored;
@@ -366,6 +366,8 @@ void housekeeping() {
         if (asks == 2 && !g_ftrace_arm) { asks = 1; for (unsigned i = 0; i < 96; i++) gx_render_dump_copy(i, ps3_log);
             const struct { const char* name; uint32_t from, size; } parts[] = {{"mem1", 0x80000000u, 24u << 20}, {"mem2", 0x90000000u, 64u << 20}};
             for (auto& m : parts) { char p[128]; std::sprintf(p, "/dev_hdd0/game/%s/USRDIR/debug/%s.bin", PS3_ID, m.name); if (FILE* f = std::fopen(p, "wb")) { std::fwrite(ram(m.from), 1, m.size, f); std::fclose(f); } }
+            if (FILE* f = std::fopen(PS3_USRDIR "/debug/stream.bin", "wb")) {  // the last commands the game sent, oldest first
+                const uint64_t to = s_read.load(); const size_t off = size_t(to % RING); if (to > RING) std::fwrite(s_ring + off, 1, RING - off, f); std::fwrite(s_ring, 1, off, f); std::fclose(f); }
             ps3_log("[gx] a picture and the game's memory were written down\n"); }
         // debug/mem.txt: the game's memory alone, also when it no longer draws; with that, what each thread does
         if (asks == 1 && t - looked > TICKS && !std::remove("/dev_hdd0/game/" PS3_ID "/USRDIR/debug/mem.txt")) {
@@ -448,7 +450,7 @@ void* thread(void*) {
         size_t used = 0;
         if (to != at) {
             const size_t off = size_t(at % RING), have = size_t(to - at), first = off + have <= RING ? have : RING - off;
-            used = parse(s_ring + off, first, false);
+            mkw_prof_parse_begin(); used = parse(s_ring + off, first, false); mkw_prof_parse_end();
             if (used < first && first < have) {  // cut in two by the end of the ring: its head goes in front of the start
                 const size_t head = first - used;
                 if (head > BEFORE) ps3_fatal("a graphics command of more than %u bytes", unsigned(head));
