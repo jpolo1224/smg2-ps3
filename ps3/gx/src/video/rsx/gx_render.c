@@ -220,9 +220,23 @@ static u32 tex_content_hash(const BPTexture *t)
     if (!step) step = 4u;
     /* Each sample lands somewhere else inside its step: an even power of two
      * would look at the left edge of a wide sheet and nowhere else. */
-    for (off = 0; off + 4 <= bytes; off += step, i++) {
-        h ^= mem_read32(t->address + off + (((i * 2654435761u) >> 8) % step & ~3u));
-        h *= 16777619u;
+    /* Each lies in a line of its own, which is asked for six samples before. */
+    {
+        u32 place[8], k = 0, next = 0;
+        for (; k < 6u && next + 4u <= bytes; k++, next += step) {
+            place[k] = t->address + next + (((k * 2654435761u) >> 8) % step & ~3u);
+            __builtin_prefetch(mem_ptr(place[k]));
+        }
+        for (off = 0; off + 4 <= bytes; off += step, i++) {
+            const u32 at = place[i & 7u];
+            if (next + 4u <= bytes) {
+                place[k & 7u] = t->address + next + (((k * 2654435761u) >> 8) % step & ~3u);
+                __builtin_prefetch(mem_ptr(place[k & 7u]));
+                k++; next += step;
+            }
+            h ^= mem_read32(at);
+            h *= 16777619u;
+        }
     }
     return h;
 }
