@@ -87,6 +87,7 @@ while k < K:
     while k < K and freq[k] and (at[k] not in OURS):
         w8 = freq[k]; end = host[k + 1] if k + 1 < K else len(code); was = now
         for h in range(host[k], end):
+            if h >= host[k] + 2 and code[h - 2] == 0x409E000C: break  # the way that is hardly ever taken: another target than the usual one
             S, R, lat, u, mem, more, reason = dec(code[h]); ins += w8; t0 = now
             if two or u == unit or unit == 'b': now += 1; two = 0
             else: two = 1

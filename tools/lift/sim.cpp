@@ -2,6 +2,8 @@
 // sim <disc folder> [runs]: the game's own instructions and ours, side by side, from random beginnings.
 // After every instruction of the game all registers must agree, and so must every write to memory.
 #include "lift.h"
+#include "usual.h"
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -68,6 +70,7 @@ struct Both {
         int s = 31 - i.d; c.cr = (c.cr & ~(1u << s)) | u32(r) << s; return true; }
 };
 
+static atomic<long> s_usual{0};
 struct Run {
     const Lift& L; const vector<u32>& hostIns; Mem gm, hm; Cpu g, h; vector<Wr> gw, hw; bool guestSave = false; u32 fifo = 0x91000003u;  // where the next byte for the graphics chip has to go
    
@@ -191,22 +194,31 @@ struct Run {
         }
         pch = next;
     }
-    int go(u32 start, u64 seed, int limit, string& why, u32& where) {
+    int go(u32 start, u64 seed, int limit, string& why, u32& where, bool inside = false) {
         u64 q = seed; auto rnd = [&] { return q = mix(q); };
         for (int r = 0; r < 32; r++) { u64 k = rnd(); u32 v; switch (k & 7) { case 0: case 1: case 2: case 3: v = 0x80D00000u + (u32(k >> 8) & 0x3FFFC); break; case 4: v = u32(k >> 8) & 0x3F; break; case 5: v = -(u32(k >> 8) & 0x3F); break; case 6: v = 0; break; default: v = u32(k >> 16); } g.r[r] = v; h.r[r] = rnd() << 32 | v; g.f[r] = h.f[r] = double(float(int(rnd() & 0xFFFF) - 0x8000) / 32.f); g.p[r] = double(float(int(rnd() & 0xFFFF) - 0x8000) / 32.f); hm.put(ctx::AT + 8 * r, 8, bits(g.p[r])); }
+        if (inside) for (int r = 0; r < 32; r++) h.r[r] = u32(h.r[r]);  // begun in the middle of a function: addresses are whole there
         g.r[1] = h.r[1] = 0x80DF0000u; g.r[13] = game::SDA; h.r[13] = game::R13; g.gk = 0; g.r[2] = game::SDA2; g.cr = h.cr = u32(rnd()); g.ca = h.ca = rnd() & 1; g.ctr = h.ctr = u32(rnd() & 63) + 1;
         g.lr = 0x80000100u; h.lr = 0xF000; hm.put(game::R13 + ctx::FIFO, 4, 0x91000003u); hm.put(game::R13 + ctx::ONE, 4, 0x3F800000u); hm.put(game::R13 + ctx::TRAP, 4, 0xE000); { static const float limit[8] = {255, 0, 65535, 0, 127, -128, 32767, -32768}; for (int z = 0; z < 8; z++) hm.put(game::R13 + ctx::LIMIT + 4 * z, 4, fb(limit[z])); for (int z = 0; z < 16; z++) { hm.put(game::R13 + ctx::SCALE + 4 * z, 4, fb(ldexpf(1, -z))); hm.put(game::R13 + ctx::UPSCALE + 4 * z, 4, fb(ldexpf(1, z))); } }
         // jumps through a register find their way in the game's code area; only ours reads it there
         int k = L.at(start); u32 pc = start; pch = HB + L.ins[k].host; int steps = 0;
         u32 sure = ~0u;  // floats that code may count on: after a call only those a function has to keep, and what it gives back
         u32 regs = ~0u;  // the same for registers: the converter says that nobody reads the others, and here is where that would show
+        bool lost7 = false;
         vector<char> spare; u32 row = HB + L.ins[k].host;  // writes that need not be the same; where the instructions that changed places with each other begin
         try {
             for (; steps < limit; steps++) {
                 where = pc; k = L.at(pc); const Lift::Ins& n = L.ins[k]; if (L.hardware.count(pc) || pc == game::REAL_MODE) throw Out();  /* stood in for: ps3/src/runtime.cpp */ if (L.odd.count("branch out of the code") && false) break;
                 if (stood.count(pc)) throw Out();  /* left to ps3/src/runtime.cpp */ const u32 before = sure; const u32 wasRegs = regs, me = game::be32(&L.mem[pc - game::MEM1]);
                 { const u32 reads = g_moves(me, false), lost = reads & ~regs; if (reads != ~0u && lost && !L.given[k]) { char x[60]; snprintf(x, 60, "reads r%d, lost in a call", __builtin_ctz(lost)); throw Bad{x}; } }
-                u32 np = guest(pc); regs |= g_moves(me, true); if (me == 0x4E800020u && np != 0x80000100u) regs &= ~0x1FE1u | L.stays[k];
+                {   // the table that pointer comes from has to be somewhere
+                    D q(me); if (q.op == 32 && q.a && q.a != 2 && q.a != 13) for (int j = 1; j < 14 && k + j + 2 < int(L.ins.size()); j++) { D n(L.ins[k + j].w); if (n.op == 32 && n.a == q.d && L.ins[k + j + 1].w == (0x7C0903A6u | n.d << 21)) {
+                        for (auto& u : game::USUAL) if (u.at == L.ins[k + j + 2].at) { const u32 a = u32(g.r[q.a]) + q.imm; if (a >= 0x80D00000u && a < 0x80DF0000u && !(a & 3)) { const u32 v = 0x80D00000u + (u32(rnd()) & 0x3FFFC); gm.put(a, 4, v); hm.put(a, 4, v); } } break; } if (g_moves(L.ins[k + j].w, true) >> q.d & 1) break; } }
+                {   // the pointer the next instructions call: every other time the one they mostly do (usual.h)
+                    D q(me); if (q.op == 32 && k + 2 < int(L.ins.size()) && L.ins[k + 1].w == (0x7C0903A6u | q.d << 21) && q.a > 2 && q.a != 13) for (auto& u : game::USUAL) if (u.at == pc + 8 && rnd() & 1) { const u32 a = u32(g.r[q.a]) + q.imm; if (a >= 0x80D00000u && a < 0x80DF0000u && !(a & 3)) { gm.put(a, 4, u.to); hm.put(a, 4, u.to); } } }
+                { D q(me); const bool names = (q.op == 16 && !(q.d & 16) && q.a >= 28) || (q.op == 19 && ((q.x == 16 || q.x == 528) ? !(q.d & 16) && q.a >= 28 : q.x != 150 && (q.a >= 28 || q.b >= 28))); if (lost7 && names) throw Bad{"reads cr7, lost in a call"};
+                  if (((q.op == 10 || q.op == 11) && q.d >> 2 == 7) || ((q.op == 63 || q.op == 31 || q.op == 4) && (q.x == 0 || q.x == 32) && q.d >> 2 == 7) || (q.op == 31 && q.x == 144)) lost7 = false; }
+                u32 np = guest(pc); if (me == 0x4E800421u && np != pc + 4) for (auto& u : game::USUAL) if (u.at == pc && u.to == np) s_usual++; regs |= g_moves(me, true); if (me == 0x4E800020u && np != 0x80000100u) regs &= ~0x1FE1u | L.stays[k];
                 { const u32 gi = game::be32(&L.mem[pc - game::MEM1]); sure |= f_writes(gi); if (gi & 1 && (gi >> 26 == 18 || gi >> 26 == 16 || gi >> 26 == 19) && np != pc + 4) sure &= L.flive[k];  /* what the caller no longer needs is saved all the same */ if (gi == 0x4E800020u && np != 0x80000100u) sure &= 0xFFFFC000u | L.after_call; }
                 { D wi(game::be32(&L.mem[pc - game::MEM1])); spare.resize(gw.size(), wi.op == 54 && wi.a == 1 && wi.d >= 14 && !(before >> wi.d & 1)); if (L.given[k] && !(wasRegs >> wi.d & 1) && !spare.empty()) spare.back() = 1; }  /* a function saves what its caller no longer needs */
                 if (!L.whole[k] && np == pc + 4) { pc = np; continue; }  // ours has not done all of this yet
@@ -214,23 +226,28 @@ struct Run {
                 while (pch >= row && pch < end) {
                     u32 off = (pch - HB) / 4; if (off >= hostIns.size()) throw Bad{"left the code"}; u32 w = hostIns[off]; bool ownb = pch == end - 4;
                     // the look-up of a jump: the table's word
-                    if (w == 0x80420000u) { u32 t = u32(hmem(h.r[2])); int g2 = L.at(t); if (g2 < 0) throw Out(); h.r[2] = HB + L.ins[g2].host; pch += 4; continue; }
+                    if ((w & 0xFFE0FFFFu) == 0x80400000u && (w == 0x80420000u || (L.at(u32(h.r[w >> 16 & 31])) >= 0 && L.entries.count(u32(h.r[w >> 16 & 31]))))) { u32 t = u32(hmem(h.r[w >> 16 & 31])); int g2 = L.at(t); if (g2 < 0) throw Out(); h.r[2] = HB + L.ins[g2].host; pch += 4; continue; }
                     host(w); if (++guard > 60 + int(end - row) / 4) throw Bad{"loop"}; if (ownb) break;
                 }
                 // our link register holds our own addresses
-                for (size_t z = 0; z < gw.size() || z < hw.size(); z++) { if (z >= gw.size() || z >= hw.size()) throw Bad{"number of writes"}; Wr a = gw[z], b = hw[z]; if (a.a >> 8 == 0xCC0080) a.a = 0xCC008000u; if (a.v != b.v && a.n == 4) { int t = L.at(u32(a.v)); if (t >= 0 && HB + L.ins[t].host == b.v) b.v = a.v; else if (a.v == 0x80000100u && b.v == 0xF000) b.v = a.v; } if (a.a == 0xCC008000u && b.a == a.a && a.n == 4 && b.n == 4 && fl(u32(a.v)) != fl(u32(a.v)) && fl(u32(b.v)) != fl(u32(b.v))) continue;  /* no number: this program has one way to write it, a PS3 leaves the bits */
+                for (size_t z = 0; z < gw.size() || z < hw.size(); z++) { if (z >= gw.size() || z >= hw.size()) throw Bad{"number of writes"}; Wr a = gw[z], b = hw[z]; if (a.a >> 8 == 0xCC0080) a.a = 0xCC008000u; if (a.v != b.v && a.n == 4) { int t = L.at(u32(a.v)); if (t >= 0 && (HB + L.ins[t].host == b.v || HB + L.ins[t].host == b.v + 8)) b.v = a.v; else if (a.v == 0x80000100u && b.v == 0xF000) b.v = a.v; } if (a.a == 0xCC008000u && b.a == a.a && a.n == 4 && b.n == 4 && fl(u32(a.v)) != fl(u32(a.v)) && fl(u32(b.v)) != fl(u32(b.v))) continue;  /* no number: this program has one way to write it, a PS3 leaves the bits */
                 if (spare[z] || (a.a == b.a && a.v == game::SDA && b.v == game::R13)) continue;
                 if (!(a == b)) { char t[120]; snprintf(t, 120, "write %08X/%d=%llx, ours %08X/%d=%llx", a.a, a.n, (unsigned long long)a.v, b.a, b.n, (unsigned long long)b.v); throw Bad{t}; } } gw.clear(); hw.clear(); spare.clear();
-                for (int r = 0; r < 32; r++) if (r != 2 && r != 13 && (L.glive[k] & regs) >> r & 1 && u32(g.r[r]) != u32(h.r[r])) { if (u32(g.r[r]) >> 16 == 0xE000 && u32(h.r[r]) == (game::LOCKED_CACHE | u32(g.r[r]) & 0xFFFF)) continue; int t = L.at(u32(g.r[r])); if ((t >= 0 && HB + L.ins[t].host == u32(h.r[r])) || (u32(g.r[r]) == 0x80000100u && u32(h.r[r]) == 0xF000)) continue; char x[90]; snprintf(x, 90, "r%d %08X, ours %016llx", r, u32(g.r[r]), (unsigned long long)h.r[r]); throw Bad{x}; }
+                for (int r = 0; r < 32; r++) if (r != 2 && r != 13 && (L.glive[k] & regs) >> r & 1 && u32(g.r[r]) != u32(h.r[r])) { if (u32(g.r[r]) >> 16 == 0xE000 && u32(h.r[r]) == (game::LOCKED_CACHE | u32(g.r[r]) & 0xFFFF)) continue; int t = L.at(u32(g.r[r])); if ((t >= 0 && (HB + L.ins[t].host == u32(h.r[r]) || HB + L.ins[t].host == u32(h.r[r]) + 8)) || (u32(g.r[r]) == 0x80000100u && u32(h.r[r]) == 0xF000)) continue; char x[90]; snprintf(x, 90, "r%d %08X, ours %016llx", r, u32(g.r[r]), (unsigned long long)h.r[r]); throw Bad{x}; }
                 for (int r = 0; r < 32; r++) if ((L.flive[k] & sure) >> r & 1 && bits(g.f[r]) != bits(h.f[r])) { char x[90]; snprintf(x, 90, "f%d %g, ours %g", r, g.f[r], h.f[r]); throw Bad{x}; }
+                const bool jumpsNext = k + 1 < int(L.ins.size()) && (L.ins[k + 1].w == 0x4E800421u || L.ins[k + 1].w == 0x4E800420u) && L.ins[k + 1].at == pc + 4 && (n.w & 0xFC1FFFFFu) == 0x7C0903A6u;
+                if (jumpsNext && L.at(u32(g.ctr)) < 0) throw Out();
+                // cr7 belongs to nobody in a call: that nobody reads it is looked at above
+                const u32 ours7 = h.cr & 15; const bool jumped = n.w == 0x4E800421u || n.w == 0x4E800420u; if ((jumpsNext || jumped) && (g.cr ^ h.cr) & 15) lost7 = true; if (jumpsNext || jumped) h.cr = (h.cr & ~15u) | (g.cr & 15);
                 if (g.cr != h.cr) { char x[60]; snprintf(x, 60, "cr %08X, ours %08X", g.cr, h.cr); throw Bad{x}; } if (g.ca != h.ca) throw Bad{"carry"}; if (u32(g.ctr) == ~0u) throw Out(); if (u32(g.ctr) != u32(h.ctr) && L.at(u32(g.ctr)) < 0) throw Bad{"ctr"}; if (h.ctr >> 32) throw Bad{"ctr, top half"};
                 if (h.r[1] >> 32) throw Bad{"stack pointer"}; if (h.r[13] != game::R13) throw Bad{"r13"};
+                if (L.at(np) >= 0 && pch != HB + L.ins[L.at(np)].host && pch >= HB) { const size_t off = (pch - HB) / 4; if (off < hostIns.size() && hostIns[off] == 0x48000008u) host(hostIns[off]); }
                 int nk = L.at(np); if (np == 0x80000100u) { if (pch != 0xF000) throw Bad{"return"}; return steps + 1; }
                 // a jump through a register made of a random number
                 if (nk < 0) return steps + 1;
                 if (pch == np) throw Out();  // a return to a random number
                 if (pch != HB + L.ins[nk].host) { char x[80]; snprintf(x, 80, "goes to %08X, ours not", np); throw Bad{x}; }
-                pc = np; row = pch; if (h.ctr >= HB && h.ctr < HB + 0x1000000) h.ctr = g.ctr = 1;
+                pc = np; row = pch; if (jumpsNext) h.cr = (h.cr & ~15u) | ours7; if (!jumpsNext && h.ctr >= HB && h.ctr < HB + 0x1000000) h.ctr = g.ctr = 1;
             }
         } catch (Out&) { return steps + 1; } catch (Bad& b) { why = b.s; return -1; }
         return steps;
@@ -242,8 +259,14 @@ int main(int c, char** v) {
     for (int t = 0; t < 8; t++) th.emplace_back([&] { for (;;) { size_t n = next++; if (n >= starts.size() * runs) return; u32 a = starts[n % starts.size()]; u64 seed = mix(n * 1000003 + 5); Run r(L, L.out, seed); string why; u32 where = 0; int k = r.go(a, seed, 400, why, where);
         if (k < 0) { fails++; lock_guard<mutex> g(mu); string key = why.substr(0, why.find(' ')); if (kinds[key]++ < 6) printf("from %08X at %08X (%08X): %s\n", a, where, game::be32(&L.mem[where - game::MEM1]), why.c_str()); } else total += k; } });
     for (auto& t : th) t.join();
+    // the places that call through a pointer and mostly come to the same function: begun in the same row of instructions
+    int wrong = 0; map<u32, int> seenAt; for (auto& u : game::USUAL) { int b = L.at(u.at); while (b > 0 && !L.ins[b].leader && L.ins[b - 1].at + 4 == L.ins[b].at) b--; const long was = s_usual;
+        for (int q = 0; q < 150; q++) { Run r(L, L.out, mix(u.at * 977ull + q)); string why; u32 where = 0; const int got = r.go(L.ins[b].at, mix(u.at + q * 7919ull), 400, why, where, true); if (getenv("SIM_SAY") && q < 4) printf("  %08X from %08X: %d at %08X, ctr %08X\n", u.at, L.ins[b].at, got, where, u32(r.g.ctr)); if (got < 0 && wrong++ < 12) printf("inside, from %08X at %08X: %s\n", L.ins[b].at, where, why.c_str()); }
+        if (s_usual == was) printf("never came to the usual one: %08X\n", u.at); }
+    printf("inside: %d runs differ\n", wrong);
     for (auto& e : s_hard) printf("hardware not recognized: %08X (%08X) goes to %08X\n", e.first, game::be32(&L.mem[e.first - game::MEM1]), e.second);
     for (auto& e : s_read) printf("read as data, but a place: %08X (%08X) by %08X\n", e.first, game::be32(&L.mem[e.first - game::MEM1]), e.second);
     printf("read after a call: floats %08X, second halves %08X\n", L.after_call, L.after_call2);
+    printf("the usual target reached %ld times\n", s_usual.load());
     printf("%zu beginnings x %d, %lld instructions compared, %d runs differ\n", starts.size(), runs, total.load(), fails.load()); for (auto& e : kinds) printf("  %6d %s\n", e.second, e.first.c_str());
 }
