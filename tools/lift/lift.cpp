@@ -1,3 +1,4 @@
+#include <sstream>
 // The game's code for the PS3's processor.
 //
 // Both consoles speak PowerPC, so most instructions stay as they are. What has to change:
@@ -245,7 +246,11 @@ void Lift::run() {
 
     // ---- second halves held in floats that nobody needs at the time, instead of in memory: a PS3 waits long for
     // something that was only just written. Only within a run of instructions without a jump.
-    const bool counting = getenv("LIFT_COUNT") != nullptr;
+    // LIFT_TRACE="<profiles>": the parts of the code that ran in those (tools/profile.py) write down where they are and which
+    // memory they touch, two million places from the beginning of a picture on at 0x93800000 (tools/cache.cpp reads them)
+    std::vector<char> ran;
+    if (const char* list = getenv("LIFT_TRACE")) { ran.assign(0x1A000, 0); std::istringstream names(list); std::string one; while (names >> one) if (FILE* f = fopen(one.c_str(), "rb")) { uint8_t b[4]; if (fread(b, 1, 4, f) == 4) for (size_t n = 0; n < ran.size() && fread(b, 1, 4, f) == 4; n++) if (b[0] | b[1] | b[2] | b[3]) ran[n] = 1; fclose(f); } }
+    const bool tracing = !ran.empty(), counting = tracing || getenv("LIFT_COUNT") != nullptr;
     int half[32]; u32 dirty = 0, busy = 0; fill(half, half + 32, -1);
     bool r2fifo = false, fifo_now = false; int fifo_at = 0;  // r2 holds the place in the graphics fifo, this much behind
 
@@ -363,6 +368,17 @@ void Lift::run() {
         if (emit) { auto h = hle.find(pc); if (h != hle.end() && !fast.count(pc)) { E(Df(32, 2, 13, ctx::HLE)); E(mts(2, 9)); E(Df(14, 2, 0, h->second)); E(0x4E800420); note("our function"); }
             h = waits.find(pc); if (h != waits.end()) { E(Df(32, 2, 13, ctx::HLE)); E(mts(2, 9)); E(Df(14, 2, 0, h->second)); E(0x4E800420); note("a loop that waits"); }
             h = soft.find(pc); if (h != soft.end()) { E(Df(32, 2, 13, ctx::PEND)); E(0x2C020000); E(0x41820000 | 20); E(Df(32, 2, 13, ctx::HLE)); E(mts(2, 9)); E(Df(14, 2, 0, h->second)); E(0x4E800420); note("our function, when something waits"); } }
+
+        if (emit) for (auto& h : game::AHEAD) if (h.at == pc) {
+            // every step leaves the address whole: the registers may hold more than 32 bits
+            need(h.reg); if (h.index) need(h.index); int d = h.offset;
+            if (h.index) { E(31u << 26 | 2u << 21 | unsigned(h.reg) << 16 | unsigned(h.index) << 11 | 266u << 1); E(clr(2, 2)); }
+            const int from = h.index ? 2 : h.reg;
+            if (h.follow) { E(Df(32, 2, from, d)); d = 0; }
+            if (int first = d + h.near; first || !h.follow) E(Df(14, 2, h.follow ? 2 : from, first));
+            E(31u << 26 | 2u << 11 | 278u << 1); if (h.far) { E(Df(14, 2, 2, h.far - h.near)); E(31u << 26 | 2u << 11 | 278u << 1); }
+            note("the next one asked for");
+        }
 
         if (pc == game::REAL_MODE) { if (w != 0x5463003Eu && w != 0x546300BEu) bad("the switch of the processor's mode is elsewhere"); E(0x4E800020); note("address translation left alone"); }
 
@@ -648,6 +664,7 @@ void Lift::run() {
     }
     // ---- the code
     // LIFT_COUNT=1: the code counts how often it does what a PS3 is slow at (ps3/src/gx_front.cpp puts it in the log)
+    auto touches = [](unsigned x) { for (unsigned y : {23u, 55u, 87u, 119u, 279u, 311u, 343u, 375u, 534u, 535u, 567u, 599u, 631u, 790u, 20u, 533u, 597u, 151u, 183u, 215u, 247u, 407u, 439u, 662u, 663u, 695u, 727u, 759u, 983u, 918u, 150u, 1014u}) if (x == y) return true; return false; };
     static const char* const kinds[] = {"", "graphics fifo", "graphics fifo floats", "pair calculated", "pair loaded or stored", "second half filled", "jump looked up", "whole float kept", "our function", "address cleared", "address of two registers", "carry", "estimate"};
     auto add = [&](int slot, int n) { const int o = ctx::BASE + 0x600 + 4 * slot; buf.push_back({Df(32, 2, 13, o), 0, 0}); buf.push_back({Df(14, 2, 2, n), 0, 0}); buf.push_back({Df(36, 2, 13, o), 0, 0}); };
     emit = true; State s = none;
@@ -665,7 +682,19 @@ void Lift::run() {
         { const u32 h = u32(fout[k] >> 32); for (int r = 0; r < 32; r++) if (half[r] >= 0) { if (!(h >> r & 1)) { half[r] = -1; dirty &= ~(1u << r); } else if (ends) { if (dirty >> r & 1) { buf.push_back({stfd(half[r], ctx::PS1 + 8 * r), 0, 0}); count["second half to memory"]++; } half[r] = -1; dirty &= ~(1u << r); } } }
         if (counting) {
             auto made = std::move(buf); buf.clear();
-            if (ins[k].leader) {
+            const size_t line = (ins[k].at - 0x80004000u) >> 6;
+            if (tracing && line < ran.size() && ran[line]) {
+                const int keep = ctx::BASE + 0x640, next = ctx::BASE + 0x650; auto o = [&](u32 w) { buf.push_back({w, 0, 0}); };
+                auto put = [&](u32 one, u32 two) { o(Df(62, 3, 13, keep)); o(one); if (two) o(two); o(Df(32, 2, 13, next)); o(Df(25, 2, 2, int(0x9380))); o(Df(36, 3, 2, 0)); o(Df(14, 2, 2, 4)); o(21u << 26 | 2u << 21 | 3u << 16 | 8u << 11 | 29u << 6 | 29u << 1); o(31u << 26 | 2u << 21 | 3u << 16 | 2u << 11 | 40u << 1); o(21u << 26 | 2u << 21 | 2u << 16 | 9u << 6 | 29u << 1); o(Df(36, 2, 13, next)); o(Df(58, 3, 13, keep)); };
+                if (ins[k].at == game::PICTURE_BEGINS) { o(Df(14, 2, 0, 0)); o(Df(36, 2, 13, next)); }
+                if (ins[k].leader) { const u32 a = ins[k].at & 0x7FFFFFFFu; put(Df(15, 3, 0, int(a >> 16)), Df(24, 3, 3, int(a & 0xFFFF))); }
+                const bool pairs = i.op == 56 || i.op == 57 || i.op == 60 || i.op == 61, two = i.op == 31 && touches(i.x);
+                if ((pairs || (i.op >= 32 && i.op < 56) || two) && i.a != 1 && i.a != 2 && i.a != 13 && (i.a || two)) {
+                    const int d = pairs ? int(ins[k].w << 20) >> 20 : i.imm;
+                    if (!two) put(Df(14, 3, i.a, d), 0); else if (i.a) put(31u << 26 | 3u << 21 | i.a << 16 | i.b << 11 | 266u << 1, 0); else put(31u << 26 | i.b << 21 | 3u << 16 | i.b << 11 | 444u << 1, 0);
+                }
+            }
+            if (ins[k].leader && !tracing) {
                 int n = 1; while (k + n < N && !ins[k + n].leader && n < 4000) n++;
                 add(0, n);
                 // and where: one number for every 64 bytes of the game's code (ps3/src/runtime.cpp writes them to a file)
@@ -675,8 +704,16 @@ void Lift::run() {
                     buf.push_back({Df(32, 2, 3, lo), 0, 0}); buf.push_back({Df(14, 2, 2, n), 0, 0}); buf.push_back({Df(36, 2, 3, lo), 0, 0}); buf.push_back({Df(58, 3, 13, keep), 0, 0});
                 }
             }
-            for (int q = 1; q < int(sizeof kinds / sizeof *kinds); q++) { auto a = count.find(kinds[q]); auto b = before.find(kinds[q]); int n = (a == count.end() ? 0 : a->second) - (b == before.end() ? 0 : b->second); if (n > 0) add(q, n); }
-            buf.insert(buf.end(), made.begin(), made.end());
+            for (int q = 1; !tracing && q < int(sizeof kinds / sizeof *kinds); q++) { auto a = count.find(kinds[q]); auto b = before.find(kinds[q]); int n = (a == count.end() ? 0 : a->second) - (b == before.end() ? 0 : b->second); if (n > 0) add(q, n); }
+            // behind the jump into ours, which comes back to right behind itself (game_image.h: WAIT_SKIP)
+            if (tracing) {      // what is asked for ahead of time is written down as well, with the two highest bits turned round
+                std::vector<Op> with; auto o = [&](u32 w) { with.push_back({w, 0, 0}); }; const int keep = ctx::BASE + 0x640, next = ctx::BASE + 0x650, keep2 = ctx::BASE + 0x658;
+                for (auto& m : made) { if (m.kind || m.w != (31u << 26 | 2u << 11 | 278u << 1)) { with.push_back(m); continue; }
+                    o(Df(62, 2, 13, keep2)); o(Df(62, 3, 13, keep)); o(Df(27, 2, 3, int(0xC000))); o(Df(32, 2, 13, next)); o(Df(25, 2, 2, int(0x9380))); o(Df(36, 3, 2, 0)); o(Df(14, 2, 2, 4)); o(21u << 26 | 2u << 21 | 3u << 16 | 8u << 11 | 29u << 6 | 29u << 1); o(31u << 26 | 2u << 21 | 3u << 16 | 2u << 11 | 40u << 1); o(21u << 26 | 2u << 21 | 2u << 16 | 9u << 6 | 29u << 1); o(Df(36, 2, 13, next)); o(Df(58, 3, 13, keep)); o(Df(58, 2, 13, keep2)); }
+                made = std::move(with);
+            }
+            const size_t jump = (waits.count(ins[k].at) || (hle.count(ins[k].at) && !fast.count(ins[k].at))) && made.size() >= 4 ? 4 : 0;
+            buf.insert(buf.begin(), made.begin(), made.begin() + jump); buf.insert(buf.end(), made.begin() + jump, made.end());
         }
         if ((i.op == 16 || i.op == 18 || (i.op == 19 && (i.x == 16 || i.x == 528))) && ins[k].w & 1) { s.clean &= KEEP; s.strict &= KEEP; s.known &= KEEP; s.near &= KEEP; if (target[k] >= 0) s.gknown &= ~sets[target[k]]; }
         ins[k].first = u32(ops.size()); ins[k].n = uint16_t(buf.size()); ops.insert(ops.end(), buf.begin(), buf.end());

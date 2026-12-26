@@ -51,6 +51,6 @@ int main(int c, char** v) {
     t.push_back(uint32_t(slots.size())); t.insert(t.end(), slots.begin(), slots.end());
     f = fopen((std::string(v[2]) + "/tables.bin").c_str(), "wb"); for (uint32_t w : t) { uint8_t b[4]; game::put32(b, w); fwrite(b, 1, 4, f); } fclose(f);
     // for tests: where each instruction of the game went
-    f = fopen((std::string(v[2]) + "/map.bin").c_str(), "wb"); for (auto& i : l.ins) { uint8_t b[8]; game::put32(b, i.at); game::put32(b + 4, i.host); fwrite(b, 1, 8, f); } fclose(f);
+    f = fopen((std::string(v[2]) + "/map.bin").c_str(), "wb"); for (auto& i : l.ins) { uint8_t b[8]; game::put32(b, i.at); game::put32(b + 4, i.host | uint32_t(i.leader)); /* the last bit: a block begins */ fwrite(b, 1, 8, f); } fclose(f);
     printf("tables: %zu replaced functions, %u places\n", hle.size(), n);
 }

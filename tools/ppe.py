@@ -72,10 +72,19 @@ freq = [0.0] * K
 for k in range(K):
     if at[begin[k]] < 0x80663000: q = (at[begin[k]] - 0x80004000) >> 6; freq[k] = prof[q] / size[q] / pics if prof[q] else 0.0
 lhs = collections.Counter(); ins = 0; k = 0; per = {}
+# functions of ours stand in for these (game::FAST, own.S): the game's own code behind them never runs
+import re
+R_ = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ''); g_ = open(R_ + 'ps3/src/game_image.h').read(); i_ = g_.index('FAST[] = {')
+OURS = {int(x, 16) for x in re.findall(r'0x([0-9A-Fa-f]{8})', g_[i_:g_.index('};', i_)])} | {int(x, 16) for x in re.findall(r'^\s*\{0x([0-9A-Fa-f]{8})', open(R_ + 'tools/lift/own.inc').read(), re.M)}
+gone = []
 while k < K:
+    if at[k] in OURS:
+        gone.append((at[k], freq[k])); k += 1
+        while k < K and not (lead[k] and struct.unpack('>I', c[4 * (host[k] - 1):4 * host[k]])[0] in (0x4E800020, 0x4E800420)): k += 1
+        continue
     if not freq[k]: k += 1; continue
     ready = [0] * 128; ver = [0] * 32; now = 0; unit = ''; two = 0; last = {}; res = {}
-    while k < K and freq[k]:
+    while k < K and freq[k] and (at[k] not in OURS):
         w8 = freq[k]; end = host[k + 1] if k + 1 < K else len(code); was = now
         for h in range(host[k], end):
             S, R, lat, u, mem, more, reason = dec(code[h]); ins += w8; t0 = now
@@ -98,6 +107,7 @@ while k < K:
                 if r < 32: ver[r] += 1
             unit = u
         per[k] = (now - was) * w8; tot['c'] += per[k]; k += 1
+print('ours in their place, times a picture: ' + ', '.join('%08X %.0f' % e for e in sorted(gone, key=lambda e: -e[1])[:20]))
 print('%.0f instructions of ours, about %.0f cycles a picture = %.1f ms of a PS3, without waits for memory' % (ins, tot['c'], tot['c'] / 3.2e6))
 for r, n in why.most_common(): print('%10.0f %5.1f%%  %s' % (n, 100 * n / tot['c'], r))
 starts = sorted({int(l.split('0x')[1][:8], 16) for l in open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'out/dis.txt')) if '\tbl ' in l or ' bl  ' in l})

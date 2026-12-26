@@ -173,7 +173,7 @@ struct Run {
         case 59: case 63: Both::fpu(c, w, true); break;
         case 31: {
             u64 a = R(i.a), b = R(i.b), s = R(i.d), e = (i.a ? a : 0) + b; int sh = int(b & 63); auto D_ = [&](u64 v) { c.r[i.d] = v; rec(v); }; auto A_ = [&](u64 v) { c.r[i.a] = v; rec(v); };
-            switch (i.x) {
+            switch (i.x) { case 278: break;  /* only asks for a line */
             case 0: Both::cr(c, i.d >> 2, int(a) < int(b) ? 8 : int(a) > int(b) ? 4 : 2); break; case 32: Both::cr(c, i.d >> 2, u32(a) < u32(b) ? 8 : u32(a) > u32(b) ? 4 : 2); break;
             case 4: case 598: case 854: break; case 19: c.r[i.d] = c.cr; break; case 144: { u32 mk = 0; for (int q = 0; q < 8; q++) if (w >> (12 + q) & 1) mk |= 15u << 4 * q; c.cr = (c.cr & ~mk) | (u32(s) & mk); break; }
             case 534: c.r[i.d] = __builtin_bswap32(u32(hm.get(u32(hmem(e)), 4))); break; case 790: c.r[i.d] = __builtin_bswap16(uint16_t(hm.get(u32(hmem(e)), 2))); break; case 662: put(e, 4, __builtin_bswap32(u32(s))); break; case 918: put(e, 2, __builtin_bswap16(uint16_t(s))); break; case 983: put(e, 4, u32(bits(c.f[i.d]))); break;

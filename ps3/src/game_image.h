@@ -41,7 +41,33 @@ constexpr uint32_t INSIDE[] = {0x805BCCB0u, 0x805BCCBCu, 0x805B9EA0u, 0x805B4670
 // Loops that wait for an interrupt to change something, without a call to the system: each turn passes through our code
 // first (kernel.cpp: Waiting), where interrupts are taken.
 constexpr uint32_t WAITS[] = {0x804BE06Cu, 0x8006026Cu, 0x8045160Cu, 0x804517B4u, 0x805B3A78u, 0x805BB3A4u, 0x80510714u, 0x80510944u, 0x80512D9Cu, 0x805929D8u, 0x80592B78u, 0x805B7000u, 0x805B7090u, 0x805B7120u, 0x805B7290u, 0x805B7310u, 0x805B7548u, 0x805B7618u, 0x805B7888u, 0x805B8574u, 0x805B8A88u, 0x805B8C90u, 0x805BB2B8u, 0x805D65C8u, 0x805D6AF0u, 0x805D7B00u, 0x805D7B40u, 0x805D7BB0u, 0x805D7BF0u, 0x80603674u};
+constexpr uint32_t PICTURE_BEGINS = 0x804BE088u;  // behind the wait for the refresh (tools/lift: LIFT_TRACE)
 constexpr uint32_t WAIT_SKIP = 16;  // bytes of ours in front of the loop's own first instruction
+
+// Where the game walks along a list, the next things in it are asked for ahead of time: a PS3 waits some 450 steps for a line
+// of 128 bytes that is in none of its caches, and a Wii's lists of objects are ten times as large as those caches
+// (tools/cache.cpp says where it waits). Before the instruction at `at`: the word at reg + index + offset is an address (when
+// `follow`), and the lines at that + near and that + far are asked for (far 0: only the one). It may be any number: asking
+// for a line that does not exist does nothing. The word itself has to lie in memory.
+struct Ahead { uint32_t at; uint8_t reg, index; int16_t offset; bool follow; int16_t near, far; };
+constexpr Ahead AHEAD[] = {
+    {0x80339D94u, 30, 0, 16, true, 0, 128},   // every object's step: the fourth one from here
+    {0x8033AB08u, 3, 0, 256, false, 0, 0},    // the scenes' requests, 12 bytes each
+    {0x8053CBACu, 28, 0, 0, true, 0, 128},    // a model's shapes, one way round
+    {0x8053CC10u, 27, 0, 4, true, 0, 128},    // and the other
+    {0x8053C6E4u, 26, 0, 4, true, 0, 128},    // a material's shapes when a model is put on the list to draw
+    {0x80542528u, 30, 0, 12, true, 0, 0}, {0x8054271Cu, 31, 0, 12, true, 0, 0},   // models of a kind
+    {0x80233CA4u, 31, 0, 12, true, 36, 0},    // who may be hidden behind what
+    {0x802345F0u, 31, 0, 20, true, 40, 0},    // looking for somebody by name
+    {0x8022FAF0u, 3, 31, 12, true, 0, 0},     // near or far from the camera
+    {0x804AF0F4u, 3, 31, 8, true, 0, 0},      // models drawn many at a time
+    {0x804CB3CCu, 5, 0, 384, false, 0, 0},    // a table's rows, 24 bytes each
+    {0x8023053Cu, 6, 5, -16, true, 0, 0},
+    {0x8014E128u, 31, 0, 16, true, 274, 0},   // a kind of model with all those that share it
+    {0x8053C728u, 26, 0, 4, true, 0, 128}, {0x8053CE9Cu, 28, 0, 0, true, 0, 128}, {0x8053CF00u, 27, 0, 4, true, 0, 128},   // shapes one can see through
+    {0x804AF6A8u, 3, 31, 8, true, 0, 0},
+    {0x805A76D4u, 31, 0, 0, true, 0, 183},    // what is written and drawn on the screen
+};
 
 struct Image {
     uint8_t* mem;          // stands for MEM1
