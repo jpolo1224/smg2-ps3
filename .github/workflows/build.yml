@@ -1,0 +1,22 @@
+name: build
+# Our code as PS3 objects. No game's code is here, and none is ever sent here.
+on:
+  push:
+    paths: ['ps3/**', 'tools/build.sh', '.github/workflows/build.yml']
+  workflow_dispatch:
+concurrency: {group: build, cancel-in-progress: true}
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    container: hldtux/ps3dev:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile
+        shell: bash
+        run: |
+          rc=0; bash tools/build.sh || rc=$?
+          tar czf objs.tgz -C build/o $(cd build/o && ls *.o)
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: objs-0, path: objs.tgz, retention-days: 5}

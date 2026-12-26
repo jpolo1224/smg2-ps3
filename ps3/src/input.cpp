@@ -1,0 +1,132 @@
+// A PS3 controller as a Wii Remote with a Nunchuk. The game reads its controllers through one function of the remote's
+// library, KPADReadEx, and hears of new ones through callbacks. That function is ours, and so is every function of the
+// driver underneath that the game or the library calls: the driver itself is never started.
+// What a record holds follows Faceship (crates/input/src/kpad.rs and game/app/src/remote.rs, GPL-3.0).
+#include "ps3_runtime.h"
+#include <algorithm>
+#include <cmath>
+#include <io/pad.h>
+
+namespace {
+enum : uint32_t { LEFT = 1, RIGHT = 2, DOWN = 4, UP = 8, PLUS = 0x10, TWO = 0x100, ONE = 0x200, B = 0x400, A = 0x800, MINUS = 0x1000, Z = 0x2000, C = 0x4000, REPEATS = 0x80000000u };
+constexpr uint32_t NUNCHUK = 1, NOTHING = 253, NO_REMOTE = uint32_t(-2);
+constexpr uint32_t KPAD = 0x80750A00u, CONNECT = KPAD + 0x63C, REPEAT = KPAD + 0x5EC;  // the library's block of the first remote
+constexpr uint32_t GAME = 0x807D0DA4u, REMOTE_IDLE = 0x807D6824u;
+bool s_here, s_taken, s_motor; padData s_pad; uint32_t s_extension; int s_told;  // 0: the game knows of no remote, 1: of the remote, 2: of the Nunchuk too
+bool good(uint32_t channel) { return channel == 0 && s_told; }
+void answer(uint32_t function, uint32_t channel, int32_t result) { if (function) kernel_call(function, channel, uint32_t(result)); }
+
+uint32_t buttons() {
+    const padData& p = s_pad; uint32_t b = 0; if (p.len <= 0) return 0;
+    if (p.BTN_CROSS) b |= A; if (p.BTN_CIRCLE || p.BTN_R1 || p.BTN_R2) b |= B; if (p.BTN_L1 || p.BTN_L2) b |= Z; if (p.BTN_TRIANGLE) b |= C;
+    if (p.BTN_START) b |= PLUS; if (p.BTN_SELECT) b |= MINUS;
+    if (p.BTN_UP) b |= UP; if (p.BTN_DOWN) b |= DOWN; if (p.BTN_LEFT) b |= LEFT; if (p.BTN_RIGHT) b |= RIGHT;
+    return b;
+}
+// A round stick with a dead middle, -1 to 1
+void stick(unsigned x, unsigned y, float* out) {
+    const float a = (int(x & 255) - 128) / 127.0f, b = (127 - int(y & 255)) / 127.0f, l = sqrtf(a * a + b * b); out[0] = out[1] = 0;
+    if (s_pad.len <= 0 || l < 0.18f) return;
+    const float k = std::min((l - 0.18f) / 0.74f, 1.0f) / l; out[0] = a * k; out[1] = b * k;
+}
+
+// ---- the library's records, 240 bytes each: 200 of them a second
+constexpr float SAMPLES = 200.0f; constexpr int SHAKE = 20, SHAKE_AGAIN = 70;
+struct { uint32_t held; float owed, x, y, acc[3], nunchuk[3]; int left, since; uint64_t time; bool shook; } s = {0, 0, 0, 0, {0, -1, 0}, {0, -1, 0}, 0, SHAKE_AGAIN, 0, false};
+bool repeats(uint32_t held, uint32_t pressed, uint32_t released, int n) {  // as the library counts them, in its own block
+    uint16_t* const r = &at<uint16_t>(REPEAT); uint16_t &count = r[0], &next = r[1]; const uint16_t delay = r[2], pulse = r[3];
+    if (pressed | released) { count = 0; next = delay; return pressed && pulse; }
+    if (!held) return false;
+    count = uint16_t(count + n); if (count >= 40000) count = uint16_t(count - 40000);
+    if (count < next) return false;
+    next = uint16_t(next + pulse); if (count >= 20000) { count = uint16_t(count - 20000); next = uint16_t(next - 20000); }
+    return true;
+}
+float apart(const float* a, const float* b) { const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2]; return sqrtf(x * x + y * y + z * z); }
+float size(const float* a) { return sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]); }
+int records(uint32_t to, int most) {  // the newest first
+    const uint64_t now = ticks(); const float dt = s.time ? std::min(float(now - s.time) / float(TICKS), 0.1f) : 0.0f; s.time = now;
+    s.owed += dt * SAMPLES; const int n = std::min({std::max(int(s.owed), 1), most, 16}); s.owed = std::clamp(s.owed - n, -1.0f, 1.0f);
+    uint32_t held = buttons(); const uint32_t pressed = held & ~s.held, released = s.held & ~held; s.held = held;
+    if (repeats(held, pressed, released, n)) held |= REPEATS;
+    float move[2], point[2]; stick(s_pad.ANA_L_H, s_pad.ANA_L_V, move); stick(s_pad.ANA_R_H, s_pad.ANA_R_V, point);
+    // the right stick moves the pointer, slowly near its middle; pressing it puts the pointer back there
+    const float speed = 0.5f + 1.7f * sqrtf(point[0] * point[0] + point[1] * point[1]), x0 = s.x, y0 = s.y;
+    s.x = std::clamp(s.x + point[0] * speed * dt, -1.0f, 1.0f); s.y = std::clamp(s.y - point[1] * speed * dt, -1.0f, 1.0f);
+    const bool centre = s_pad.len > 0 && s_pad.BTN_R3; if (centre) s.x = s.y = 0;
+    const bool shake = s_pad.len > 0 && s_pad.BTN_SQUARE; if (shake && !s.shook) s.since = std::max(s.since, SHAKE_AGAIN - n);
+    s.shook = shake; float px = x0, py = y0;
+    for (int i = 0; i < n; i++) {
+        const uint32_t r = to + 240 * (n - 1 - i); std::memset(ram(r), 0, 240); float* const f = &at<float>(r);
+        if (s.since < 1000) s.since++;
+        if (shake && !s.left && s.since >= SHAKE_AGAIN) { s.left = SHAKE; s.since = 0; }
+        const bool on = s.left > 0; if (on) s.left--;
+        const float acc[3] = {on ? 1.5f : 0.0f, -1.0f, 0.0f}, nun[3] = {on ? 2.1f : 0.0f, on ? 0.0f : -1.0f, 0.0f}, t = float(i + 1) / n, x = x0 + (s.x - x0) * t, y = y0 + (s.y - y0) * t;
+        at(r) = held; at(r + 4) = pressed; at(r + 8) = released;
+        for (int k = 0; k < 3; k++) { f[3 + k] = acc[k]; f[26 + k] = nun[k]; }
+        f[6] = size(acc); f[7] = apart(acc, s.acc); f[8] = x; f[9] = y; f[10] = x - px; f[11] = y - py; f[12] = sqrtf((x - px) * (x - px) + (y - py) * (y - py));
+        f[13] = 1.0f; f[18] = 1.5f; f[21] = 1.0f;  // held level, this far from the screen
+        at<uint8_t>(r + 0x5C) = NUNCHUK; at<uint8_t>(r + 0x5E) = 2; at<uint8_t>(r + 0x5F) = 5;
+        f[24] = move[0]; f[25] = move[1]; f[29] = size(nun); f[30] = apart(nun, s.nunchuk);
+        std::memcpy(s.acc, acc, 12); std::memcpy(s.nunchuk, nun, 12); px = x; py = y;
+    }
+    return n;
+}
+// The game's objects for controllers have to exist before it hears of one
+void introduce() {
+    const auto follow = [](uint32_t p, uint32_t o) { return inRam(p, o + 4) ? at(p + o) : 0; };
+    if (s_told == 0 && s_here && at(CONNECT) && follow(follow(at(GAME), 0x20), 0x24)) { s_told = 1; answer(at(CONNECT), 0, 0); ps3_log("[pad] the game hears of a remote\n"); }
+    else if (s_told == 1 && s_extension) { s_told = 2; answer(s_extension, 0, NUNCHUK); }
+}
+}
+// Once for every refresh
+void input_field() {
+    static bool begun; if (!begun) { begun = true; ps3_log("[pad] controllers: %x\n", unsigned(ioPadInit(7))); }
+    static padInfo info; static padData now; if (ioPadGetInfo(&info)) return;
+    s_taken = info.info & 1; int n = -1; for (int i = 0; i < 7; i++) if (info.status[i] & 1) { n = i; break; }
+    if ((n >= 0) != s_here) { s_here = n >= 0; std::memset(&s_pad, 0, sizeof s_pad); ps3_log("[pad] controller %s\n", s_here ? "here" : "gone"); }
+    if (n < 0) return;
+    if (ioPadGetData(n, &now) == 0 && now.len > 0) s_pad = now;
+    if (s_taken) std::memset(&s_pad, 0, sizeof s_pad);
+    static bool motor; if (motor != (s_motor && !s_taken)) { motor = !motor; padActParam a; std::memset(&a, 0, sizeof a); a.small_motor = motor; a.large_motor = motor ? 160 : 0; ioPadSetActDirect(n, &a); }
+}
+#define GIVE(v) { c.gpr[3] = uint32_t(v); return false; }
+// (channel, records, how many there is room for, where the result goes)
+GAME_FUNCTION(0x8054B440, KPADReadEx) {
+    const uint32_t channel = c.gpr[3], to = c.gpr[4], room = c.gpr[5], result = c.gpr[6];
+    if (channel == 0) introduce();
+    at(REMOTE_IDLE) = 0;  // or the console would dim the picture and turn the sound down after five minutes
+    if (!good(channel)) { if (room) { at<uint8_t>(to + 0x5C) = NOTHING; at<uint8_t>(to + 0x5D) = 0xFF; at<uint8_t>(to + 0x5F) = 0; } if (result) at(result) = NO_REMOTE; GIVE(0) }
+    if (result) at(result) = 0;
+    GIVE(room ? records(to, int(room)) : 0)
+}
+GAME_FUNCTION(0x805EA0C0, WPADInit) { (void)c; return false; }
+GAME_FUNCTION(0x805EA180, WPADGetStatus) GIVE(3)
+GAME_FUNCTION(0x805EA190, WPADGetSensorBarPosition) GIVE(1)
+GAME_FUNCTION(0x805EB240, WPADGetAccGravityUnit) { if (c.gpr[5]) for (int i = 0; i < 3; i++) at<int16_t>(c.gpr[5] + 2 * i) = 100; return false; }
+GAME_FUNCTION(0x805EB350, WPADDisconnect) { (void)c; return false; }
+GAME_FUNCTION(0x805EB410, WPADProbe) { const bool g = good(c.gpr[3]); if (c.gpr[4]) at(c.gpr[4]) = g ? NUNCHUK : NOTHING; GIVE(g ? 0 : -1) }
+GAME_FUNCTION(0x805EB4A0, WPADSetSamplingCallback) GIVE(0)
+GAME_FUNCTION(0x805EB530, WPADSetConnectCallback) GIVE(0)
+GAME_FUNCTION(0x805EB5C0, WPADSetExtensionCallback) { if (c.gpr[3]) GIVE(0) const uint32_t was = s_extension; s_extension = c.gpr[4]; GIVE(was) }
+GAME_FUNCTION(0x805EB620, WPADiGetStatus) GIVE(good(c.gpr[3]) ? 0 : -1)
+GAME_FUNCTION(0x805EB670, WPADSetDataFormat) GIVE(good(c.gpr[3]) ? 0 : -1)
+GAME_FUNCTION(0x805EB790, WPADGetInfoAsync) {
+    const uint32_t channel = c.gpr[3], i = c.gpr[4], then = c.gpr[5]; const bool g = good(channel);
+    if (g && i) { at(i) = 1; at(i + 4) = 0; at(i + 8) = 1; at(i + 12) = 0; at(i + 16) = 0; at(i + 20) = 0x04010000u; }  // a full battery
+    answer(then, channel, g ? 0 : -1); GIVE(g ? 0 : -1)
+}
+GAME_FUNCTION(0x805EB9B0, WPADControlMotor) { if (c.gpr[3] == 0) s_motor = c.gpr[4] == 1; return false; }
+GAME_FUNCTION(0x805EBDA0, WPADRead) { (void)c; return false; }
+// The remote's own speaker: not there yet
+GAME_FUNCTION(0x805EC1C0, WPADIsSpeakerEnabled) GIVE(0)
+GAME_FUNCTION(0x805EC210, WPADControlSpeaker) { const bool g = good(c.gpr[3]); answer(c.gpr[5], c.gpr[3], g ? 0 : -1); GIVE(g ? 0 : -1) }
+GAME_FUNCTION(0x805ED810, WPADGetSpeakerVolume) GIVE(0x59)
+GAME_FUNCTION(0x805ED9E0, WPADCanSendStreamData) GIVE(0)
+GAME_FUNCTION(0x805EDA70, WPADSendStreamData) GIVE(NO_REMOTE)
+GAME_FUNCTION(0x805EDC80, WPADGetDpdSensitivity) GIVE(3)
+GAME_FUNCTION(0x805EDCC0, WPADIsDpdEnabled) GIVE(good(c.gpr[3]))
+GAME_FUNCTION(0x805EDD50, WPADControlDpd) { answer(c.gpr[5], c.gpr[3], good(c.gpr[3]) ? 0 : -1); GIVE(good(c.gpr[3]) ? 0 : -1) }
+GAME_FUNCTION(0x805EF000, WPADiGetMplsStatus) GIVE(0)
+GAME_FUNCTION(0x805F01E0, WPADiControlMpls) GIVE(-1)
+GAME_FUNCTION(0x805F0550, WPADiGetMplsCalibration) { (void)c; return false; }
