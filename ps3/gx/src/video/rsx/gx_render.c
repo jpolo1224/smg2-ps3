@@ -5245,6 +5245,9 @@ static void run_singly(void *ctx, const GXState *g, unsigned vat, u32 cmd_addr,
  * passing room holds for the pictures under way, and the main processor read the rest corner by corner: 40 to 100 ms
  * and more. So once a picture has taken this much, what is new goes where it will stay at once. */
 #define KEPT_CROWDED (1536u << 10)
+/* Finding out which memory a shape is made of means reading all its commands. For a whole level in one picture that took
+ * 8 ms, so it is done for so many corners a picture; `seq` is from before the conversion, so nothing is missed by it. */
+#define KEPT_LOOKED_A_PICTURE 16384u
 typedef struct {
     u32 cmd, bytes, sig;        /* cmd 0: free */
     u32 used, made, retry, seq;
@@ -5257,6 +5260,7 @@ typedef struct {
 } RunKept;
 static RunKept s_kept[KEPT_MAX];
 static u32 s_kept_frame, s_kept_verts;      /* converted to keep this picture  */
+static u32 s_kept_looked;                   /* corners looked through for their memory, this picture */
 static u32 s_kept_reset;                    /* picture the room was given back */
 static int s_kept_waiting;
 u64 g_kept_hits, g_kept_made, g_kept_changed, g_kept_full;
@@ -5417,10 +5421,15 @@ static void run_issue(void *ctx, const GXState *g, unsigned vat, u32 cmd_addr,
     (void)verts; (void)nidx;
     if (prims < 2)
         goto singly;
-    if (s_kept_frame != s_tex_frame) { s_kept_frame = s_tex_frame; s_kept_verts = 0; }
+    if (s_kept_frame != s_tex_frame) { s_kept_frame = s_tex_frame; s_kept_verts = s_kept_looked = 0; }
     if (!(g->parser.cp.vcd_lo & 1u) && (why = WHY_NO_PLACE, kept = kept_find(cmd_addr, cmd_bytes, kept_sig(&g->parser.cp, vat))) != NULL) {
+        if (kept->ready && !kept->nr && s_kept_looked < KEPT_LOOKED_A_PICTURE &&
+            vtx_build_spu_job(&g->parser.cp, vat, cmd_addr + kept->first_pos + 3u, 1, 0, &job) == 0) {
+            s_kept_looked += kept->vtot;
+            kept_ranges(kept, &job, vsize);
+        }
         if (kept->ready) {
-            if (!kept_clean(kept)) {
+            if (kept->nr && !kept_clean(kept)) {
                 /* Left alone long enough that the RSX is done with the old one. */
                 g_kept_changed++;
                 kept->ready = 0;
@@ -5503,7 +5512,9 @@ static void run_issue(void *ctx, const GXState *g, unsigned vat, u32 cmd_addr,
         ifirst += cn;
     }
     if (kept) {
-        kept_ranges(kept, &job, vsize);
+        kept->nr = 0;                       /* its memory is not known yet */
+        memset(kept->at, 0, sizeof kept->at);
+        if (s_kept_looked < KEPT_LOOKED_A_PICTURE) { s_kept_looked += vtot; kept_ranges(kept, &job, vsize); }
         kept->vtot = vtot; kept->itot = itot;
         kept->first_op = first_op; kept->first_pos = first_pos;
         kept->made = s_tex_frame;
