@@ -32,7 +32,7 @@ constexpr uint32_t INSIDE[] = {0x805BCCB0u, 0x805BCCBCu, 0x805B9EA0u, 0x805B4670
 
 // Loops that wait for an interrupt to change something, without a call to the system: each turn passes through our code
 // first (kernel.cpp: Waiting), where interrupts are taken.
-constexpr uint32_t WAITS[] = {0x80510714u, 0x80510944u, 0x80512D9Cu, 0x805929D8u, 0x80592B78u, 0x805B7000u, 0x805B7090u, 0x805B7120u, 0x805B7290u, 0x805B7310u, 0x805B7548u, 0x805B7618u, 0x805B7888u, 0x805B8574u, 0x805B8A88u, 0x805B8C90u, 0x805BB2B8u, 0x805D65C8u, 0x805D6AF0u, 0x805D7B00u, 0x805D7B40u, 0x805D7BB0u, 0x805D7BF0u, 0x80603674u};
+constexpr uint32_t WAITS[] = {0x8006026Cu, 0x8045160Cu, 0x804517B4u, 0x805B3A78u, 0x805BB3A4u, 0x80510714u, 0x80510944u, 0x80512D9Cu, 0x805929D8u, 0x80592B78u, 0x805B7000u, 0x805B7090u, 0x805B7120u, 0x805B7290u, 0x805B7310u, 0x805B7548u, 0x805B7618u, 0x805B7888u, 0x805B8574u, 0x805B8A88u, 0x805B8C90u, 0x805BB2B8u, 0x805D65C8u, 0x805D6AF0u, 0x805D7B00u, 0x805D7B40u, 0x805D7BB0u, 0x805D7BF0u, 0x80603674u};
 constexpr uint32_t WAIT_SKIP = 16;  // bytes of ours in front of the loop's own first instruction
 
 struct Image {
