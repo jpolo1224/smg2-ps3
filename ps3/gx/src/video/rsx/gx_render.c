@@ -5336,11 +5336,13 @@ static void kept_forget(void)
 /* Between two levels hardly any of what is kept is still drawn. That is the time to give the room back, not the first
  * picture of the next level, which needs all of it at once. */
 static u32 s_kept_live, s_kept_idle;        /* corners drawn from the store this picture; pictures in a row with few */
+int g_kept_forget;                          /* debug/forget.txt: now, whatever is drawn */
 static void kept_picture(void)
 {
     extern u32 g_keep_used;
     s_kept_idle = g_keep_used > 6u << 20 && s_kept_live < g_keep_used / (SPU_RV_BYTES * 12u) ? s_kept_idle + 1u : 0u;
     s_kept_live = 0;
+    if (g_kept_forget && !s_kept_waiting) { g_kept_forget = 0; kept_forget(); return; }
     if (s_kept_idle < 60u || s_kept_waiting || s_tex_frame - s_kept_reset <= 900u) return;
     s_kept_idle = 0;
     kept_forget();
