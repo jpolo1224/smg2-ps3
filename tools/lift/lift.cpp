@@ -12,6 +12,7 @@
 #include <functional>
 #include "../ppu.h"
 #include "usual.h"
+#include "ahead.h"
 const std::map<uint32_t, std::vector<uint32_t>> OWN = {  // small functions written for the PS3 by hand: own.S
 #include "own.inc"
 };
@@ -28,6 +29,9 @@ bool Lift::load(const string& disc) {
     im.pointer = [](void* u, u32, u32 v) { if (!(v & 3)) ((Lift*)u)->entries.insert(v); };
     auto dol = rd(disc + "/sys/main.dol");
     if (!game::load_dol(im, dol.data(), dol.size())) { fprintf(stderr, "%s\n", im.error); return false; }
+    // what is asked for ahead: tools/lift/ahead.h, or for a test LIFT_AHEAD=<file with "place distance" lines>
+    if (const char* name = getenv("LIFT_AHEAD")) { if (FILE* f = fopen(name, "r")) { char s[200]; unsigned p; int d; while (fgets(s, sizeof s, f)) if (sscanf(s, "%x %d", &p, &d) == 2) ahead[p].push_back(d); fclose(f); } }
+    else for (auto& a : BY_DISTANCE) if (a.at) ahead[a.at].push_back(a.by);
     // which pieces ran in recorded play: a bit for each instruction of the game's code, from tools/often.py
     if (FILE* f = fopen(getenv("LIFT_OFTEN") ? getenv("LIFT_OFTEN") : "tools/lift/often.bin", "rb")) { uint32_t a = 0x80004000u; for (int c; (c = fgetc(f)) != EOF; a += 32) for (int b = 0; b < 8; b++) if (c >> b & 1) often.insert(a + 4 * b); fclose(f); }
     return true;
@@ -476,6 +480,19 @@ void Lift::run() {
             if (int first = d + h.near; first || !h.follow) E(Df(14, 2, h.follow ? 2 : from, first));
             E(31u << 26 | 2u << 11 | 278u << 1); if (h.far) { E(Df(14, 2, 2, h.far - h.near)); E(31u << 26 | 2u << 11 | 278u << 1); }
             note("the next one asked for");
+        }
+        // and what lies at a fixed distance from what this one loads (ahead.h, found by tools/ahead.cpp in recorded play)
+        if (emit && !ahead.empty()) if (auto h = ahead.find(pc); h != ahead.end()) {
+            const bool byImm = (i.op >= 32 && i.op <= 35) || (i.op >= 40 && i.op <= 43) || (i.op >= 48 && i.op <= 51) || i.op == 56 || i.op == 57, byReg = i.op == 31 && (i.x == 23 || i.x == 87 || i.x == 279 || i.x == 343 || i.x == 535 || i.x == 599);
+            if ((!byImm && !byReg) || !i.a || i.a == 1 || i.a == 2 || i.a == 13) bad("asked for ahead at something that is no load");
+            else {
+                const int at = !byImm ? 0 : i.op >= 56 ? int(w << 20) >> 20 : i.imm; int from = i.a, was = 0;
+                need(i.a); if (byReg) { need(i.b); E(31u << 26 | 2u << 21 | u32(i.a) << 16 | u32(i.b) << 11 | 266u << 1); E(clr(2, 2)); from = 2; }
+                for (int by : h->second) {   // one after the other, each from the register if that reaches
+                    const int d = from == 2 ? by - was : at + by; if (d > 32767 || d < -32768) { bad("asked for ahead too far away"); continue; }
+                    E(Df(14, 2, from, d)); was = by; E(31u << 26 | 2u << 11 | 278u << 1); note("asked for by distance");
+                }
+            }
         }
 
         if (pc == game::REAL_MODE) { if (w != 0x5463003Eu && w != 0x546300BEu) bad("the switch of the processor's mode is elsewhere"); E(0x4E800020); note("address translation left alone"); }

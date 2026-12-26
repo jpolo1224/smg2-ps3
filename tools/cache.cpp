@@ -36,7 +36,9 @@ int main(int c, char** v) {
     Cache i1(32 << 10, 2), d1(32 << 10, 4), l2(u32(L2) << 10, 8);
     struct Sum { double ins = 0, i1 = 0, i2 = 0, d1 = 0, d2 = 0, s2 = 0, n = 0; } all; map<u32, Sum> fn; map<u32, Sum> pc; size_t pictures = 0, lost = 0, blocks = 0; bool warm = false; u32 last = ~0u;
     double clock = 0, held = 0, heldCode = 0; unordered_map<u32, double> ready; size_t asked = 0, askedNew = 0, late = 0; const bool ahead = !getenv("NOAHEAD");
-    auto ask = [&](u32 w) { if (!ahead) return; const u32 line = (w ^ 0xC0000000u) >> 7; asked++; if (d1.touch(line)) return; const bool two = l2.touch(line); ready[line] = clock + (two ? 40 : 450); askedNew += !two; };
+    // DUMP=<file>: everything that happens, for tools/ahead.cpp: kind (0 load, 1 store, 2 asked for, 3 code), place, address, tenths of a cycle of work before it
+    FILE* dump = getenv("DUMP") ? fopen(getenv("DUMP"), "wb") : nullptr; double work = 0; auto say = [&](u32 kind, u32 pc, u32 a) { if (dump) { const u32 e[4] = {kind, pc, a, u32(work * 10)}; fwrite(e, 16, 1, dump); work = 0; } };
+    auto ask = [&](u32 w) { say(2, 0, w ^ 0xC0000000u); if (!ahead) return; const u32 line = (w ^ 0xC0000000u) >> 7; asked++; if (d1.touch(line)) return; const bool two = l2.touch(line); ready[line] = clock + (two ? 40 : 450); askedNew += !two; };
     size_t half = 0; auto word = [&](size_t q) { return be(ring + 4 * ((p0 + q) % R)); };
     struct Call { u32 back, by; }; u32 loop = 0, base = 0, entry = 0; bool first = false; const u32 LOOP = getenv("LOOP") ? strtoul(getenv("LOOP"), 0, 16) : 0, FIRST = getenv("FIRST") ? strtoul(getenv("FIRST"), 0, 16) : 0; map<int, int> near; int turns = 0, nearn = 0, farn = 0; map<int, int> perturn; int inturn = 0; vector<Call> stack; map<pair<u32, vector<u32>>, double> who; const size_t deep = getenv("DEEP") ? atoi(getenv("DEEP")) : 0;
     for (size_t q = 0; q < used;) {
@@ -52,14 +54,16 @@ int main(int c, char** v) {
         while (q < used && n < M.size() && (word(q) >> 30 == 1 || word(q) >= 0x80000000u)) {
             if (word(q) >> 30 == 1) { ask(word(q++)); continue; }
             const u32 a = word(q++); const Mem& m = M[n++]; lastk = m.k; if (a >= 0xC0000000u) continue;
+            say(m.store, at[m.k], a);
             const u32 line = a >> 7; if (first && at[m.k] == FIRST) { base = a; first = false; } Sum& P = pc[at[m.k]]; P.n++;
             if (m.store) { d1.touch(line, false); if (!l2.touch(line)) { S.s2++; P.s2++; all.s2++; } }
             else if (d1.touch(line)) { auto r = ready.find(line); if (r != ready.end()) { if (r->second > clock) { held += r->second - clock; late++; clock = r->second; } ready.erase(r); } } else { S.d1++; P.d1++; all.d1++; const auto row = l2.tag.begin() + line % l2.sets * 8; const double wait = find(row, row + 8, line) != row + 8 ? 40 : 450; clock += wait; held += wait; if (!l2.touch(line)) { S.d2++; P.d2++; all.d2++; if (loop && base) { inturn++; int o = int(a >> 7) - int(base >> 7); if (o >= -8 && o < 40) near[o]++, nearn++; else farn++; } if (deep) { vector<u32> s; for (size_t d = 0; d < deep && d < stack.size(); d++) s.push_back(stack[stack.size() - 1 - d].by); who[{at[m.k], s}]++; } } }
         }
         { const string& x = text[e - 1]; if (x.rfind("bl ", 0) == 0 || x.rfind("bctrl", 0) == 0) { if (stack.size() > 200) stack.erase(stack.begin(), stack.begin() + 100); stack.push_back({at[e - 1] + 4, at[e - 1]}); } }
-        const u32 stop = n < M.size() ? (n ? lastk + 1 : k + 1) : e; S.ins += stop - k; S.n++; all.ins += stop - k; clock += 2.2 * (stop - k);
-        const u32 h0 = host[k], h1 = max(host[stop - 1] + 4, h0 + 4); for (u32 l = h0 >> 7; l <= (h1 - 4) >> 7; l++) if (!i1.touch(l | 0x01000000u)) { S.i1++; all.i1++; clock += 40; heldCode += 40; if (!l2.touch(l | 0x01000000u)) { S.i2++; all.i2++; clock += 410; heldCode += 410; } }
+        const u32 stop = n < M.size() ? (n ? lastk + 1 : k + 1) : e; S.ins += stop - k; S.n++; all.ins += stop - k; clock += 2.2 * (stop - k); work += 2.2 * (stop - k);
+        const u32 h0 = host[k], h1 = max(host[stop - 1] + 4, h0 + 4); for (u32 l = h0 >> 7; l <= (h1 - 4) >> 7; l++) { say(3, A, l | 0x01000000u); if (!i1.touch(l | 0x01000000u)) { S.i1++; all.i1++; clock += 40; heldCode += 40; if (!l2.touch(l | 0x01000000u)) { S.i2++; all.i2++; clock += 410; heldCode += 410; } } }
     }
+    if (dump) fclose(dump);
     const double pics = max<size_t>(pictures, 1) - (pictures > 0 ? 0.0 : 0.0);
     auto cost = [&](const Sum& s) { return (s.i1 + s.d1) * 40 + (s.i2 + s.d2) * 450; };
     printf("%zu blocks, %zu entries astray, %zu pictures begin; totals for what was seen (about %.2f pictures)\n", blocks, lost, pictures, pics);
