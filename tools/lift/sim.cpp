@@ -69,7 +69,8 @@ struct Both {
 };
 
 struct Run {
-    const Lift& L; const vector<u32>& hostIns; Mem gm, hm; Cpu g, h; vector<Wr> gw, hw; bool guestSave = false; u32 fifo = 0x91000000u;
+    const Lift& L; const vector<u32>& hostIns; Mem gm, hm; Cpu g, h; vector<Wr> gw, hw; bool guestSave = false; u32 fifo = 0x91000003u;  // where the next byte for the graphics chip has to go
+   
     Run(const Lift& l, const vector<u32>& hi, u64 seed) : L(l), hostIns(hi), gm(l, seed), hm(l, seed) {}
     static constexpr u32 HB = 0x00100000u;
     u64 glr(u64 v) { return v; }
@@ -98,7 +99,7 @@ struct Run {
         case 36: case 37: case 38: case 39: case 44: case 45: case 52: case 53: case 54: case 55: { u32 a = (i.a ? R(i.a) : 0) + imm; store(i.op, i.d, a); if (i.op & 1) c.r[i.a] = a; break; }
         case 46: { u32 a = R(i.a) + imm; for (int r = i.d; r < 32; r++, a += 4) load(32, r, a); break; } case 47: { u32 a = R(i.a) + imm; for (int r = i.d; r < 32; r++, a += 4) store(36, r, a); break; }
         case 56: case 57: case 60: case 61: { const int G = w >> 12 & 7; if (G) {  // packed numbers
-                const u32 fmt = packed_fixed[G] != ~0u ? packed_fixed[G] : c.gk >> G & 1 ? c.gq[G] : ~0u; if (fmt == ~0u) throw Out();
+                const u32 fmt = c.gk >> G & 1 ? c.gq[G] : packed_fixed[G]; if (fmt == ~0u) throw Out();
                 if ((fmt >> (i.op < 60 ? 24 : 8) & 63) > 15) throw Out();  /* no model has such a scale */ const int form = fmt >> (i.op < 60 ? 16 : 0) & 7, scale = int(fmt >> (i.op < 60 ? 24 : 8) << 26) >> 26; if (form < 4) throw Out(); u32 a = R(i.a) + (int(w << 20) >> 20); const int size = form & 1 ? 2 : 1, count = w >> 15 & 1 ? 1 : 2; double v[2] = {1, 1};
                 if (a >> 8 == 0xCC0080) throw Out();
                 for (int n = 0; n < count; n++) { ea(a + n * size); if (i.op < 60) { u32 x = u32(gm.get(a + n * size, size)); v[n] = form == 4 || form == 5 ? int(x) : form == 6 ? int(int8_t(x)) : int(int16_t(x)); }
@@ -148,7 +149,7 @@ struct Run {
     void host(u32 w) {
         D i(w); Cpu& c = h; u32 next = pch + 4; u64 junk = mix(gw.size() * 77 + pch) << 32; auto R = [&](int r) { return c.r[r]; }; s64 imm = i.imm;
         auto rec = [&](u64 v) { if (i.rc) Both::cr(c, 0, s64(v) < 0 ? 8 : v ? 4 : 2); };
-        auto put = [&](u64 a, int n, u64 v) { hmem(a); hm.put(u32(a), n, v); u32 q = u32(a); if (q >= ctx::AT && q < ctx::AT + ctx::SIZE) return; if (q >= 0x91000000u && q < 0x91100000u) q = 0xCC008000u; hw.push_back({q, n, v}); };
+        auto put = [&](u64 a, int n, u64 v) { hmem(a); hm.put(u32(a), n, v); u32 q = u32(a); if (q >= ctx::AT && q < ctx::AT + ctx::SIZE) return; if (q >= 0x91000000u && q < 0x91100000u) { if (q != fifo) throw Bad{"the place in the graphics fifo"}; fifo += n; q = 0xCC008000u; } hw.push_back({q, n, v}); };
         // a PS3 stops the program at a float that is not at a multiple of 4
         auto even = [&](u64 a) { if (a >= 0x91000000u && a < 0x91100000u && a & 3) throw Bad{"alignment"}; };
         auto load = [&](int op, int d, u64 a) { hmem(a); u32 e = u32(a); switch (op & ~1) { case 32: c.r[d] = hm.get(e, 4); break; case 34: c.r[d] = hm.get(e, 1); break; case 40: c.r[d] = hm.get(e, 2); break; case 42: c.r[d] = s64(int16_t(hm.get(e, 2))); break; case 48: c.f[d] = nan1(fl(u32(hm.get(e, 4)))); break; case 50: c.f[d] = dbl(hm.get(e, 8)); break; default: throw Bad{"load"}; } };

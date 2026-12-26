@@ -406,7 +406,7 @@ void Lift::run() {
             int d = i.imm; bool up = i.op & 1;
             if (fifo(i.a, d) && i.op == 54) bad("double to the fifo");
             if (fifo(i.a, d) && i.op == 52) { E(Df(52, i.d, 13, ctx::SPILL)); floats(1); break; }
-            if (fifo(i.a, d)) { int n = i.op == 38 ? 1 : i.op == 44 ? 2 : 4; if (up) { E(Df(14, i.a, i.a, d)); s.val[i.a] += d; } if (i.d == 2 && i.op < 48) bad("r2 stored"); if (emit) { place(); E(Df(i.op, i.d, 2, fifo_at)); fifo_at += n; } note("graphics fifo"); break; }
+            if (fifo(i.a, d)) { const int plain = up && i.op < 56 ? i.op & ~1 : i.op; int n = plain == 38 ? 1 : plain == 44 ? 2 : 4; if (up) { E(Df(14, i.a, i.a, d)); s.val[i.a] += d; } if (i.d == 2 && i.op < 48) bad("r2 stored"); if (emit) { place(); E(Df(plain, i.d, 2, fifo_at)); fifo_at += n; } note("graphics fifo"); break; }
             if (hw(i.a, d)) { hwtrap(i.a); if (up) { set(i.a, true, true); sum_to = i.a; } break; }
             if (i.op == 36 && close(i.d)) if (u32 e = fixed(i.a, d)) grew |= keeps.insert(e).second;
             if (i.op < 48 && i.d == 2) { if (i.a == 2 || up) bad("r2 stored"); int b = base(i.a, d); uses2(2); E(Df(i.op, 2, b, d)); break; }
@@ -416,7 +416,7 @@ void Lift::run() {
         case 56: case 57: case 60: case 61: {
             int d = int(w << 20) >> 20, g = w >> 12 & 7, one = w >> 15 & 1; bool up = i.op & 1, ldq = i.op < 60;
             if (save[k]) { if (ldq) { if (emit) forget(i.d); } else if (emit) putback(i.d); E(ldq ? Df(58, 2, 1, d) : ld(2, ctx::PS1 + 8 * i.d)); E(ldq ? st(2, ctx::PS1 + 8 * i.d) : Df(62, 2, 1, d)); note("whole float kept"); break; }
-            const u32 fmt = packed_fixed[g] != ~0u ? packed_fixed[g] : s.gknown >> g & 1 ? s.gval[g] : ~0u;  // the lower half: storing, the upper one: loading
+            const u32 fmt = s.gknown >> g & 1 ? s.gval[g] : packed_fixed[g];  // the lower half: storing, the upper one: loading
             const int form = fmt == ~0u ? -1 : int(fmt >> (ldq ? 16 : 0) & 7), scale = fmt == ~0u ? 0 : int(fmt >> (ldq ? 24 : 8) & 63);
             if (g && fmt != ~0u && form && form < 4) bad("an odd format");
             if (g && fmt == ~0u) bad("format followed in vain"); else if (g && emit && !room(scale && !ldq ? 5 : 4)) { bad("no room"); if (getenv("LIFT_ROOM")) printf("%08X free %d guest %08X fin %016llx fout %016llx\n", pc, __builtin_popcount(~guest), guest, (unsigned long long)fin[k], (unsigned long long)fout[k]); }
