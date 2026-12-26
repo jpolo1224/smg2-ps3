@@ -2392,7 +2392,7 @@ static int s_ft_on;
  * file (bpdump.bin), and that of all the others. The post-process passes are
  * all orthographic, and what a TEV pass computes is a fact in these
  * registers -- stage combiners, swap tables, konst selections, colours. */
-#define BPD_MAX 1100
+#define BPD_MAX 700
 typedef struct {
     u32 idx;                    /* within-frame draw index (ftrace's @n) */
     u32 nverts;
@@ -2405,6 +2405,8 @@ typedef struct {
     u32 xfr[0x58];              /* XF registers 0x1000..0x1057 */
     f32 reg[4][4], konst[4][4]; /* the combiner's registers and constants */
     u32 light[128];             /* XF 0x600: the eight lights */
+    u32 prog[6];                /* the pair it was drawn with: serials, offset, words, registers, coordinates */
+    u32 code[256];              /* the start of the fragment program, as it lies in graphics memory */
 } BpdRec;
 static BpdRec  *s_bpd;
 static unsigned s_bpd_n;
@@ -4542,6 +4544,12 @@ decode_done:
 
     prof_enter(PH_CMD);                 /* PHASE PROFILE */
     rsx_bind_programs(sh->vp, sh->fp);
+    if (s_ft_on && s_bpd && s_bpd_n && s_bpd[s_bpd_n - 1u].idx == (u32)(g_gx_render.draws - 1 - g_draw_frame_base)) {
+        BpdRec *b = &s_bpd[s_bpd_n - 1u];
+        b->prog[0] = sh->vp->serial; b->prog[1] = sh->fp->serial; b->prog[2] = sh->fp->offset;
+        b->prog[3] = sh->fp->words; b->prog[4] = sh->fp->num_regs; b->prog[5] = sh->fp->texcoords;
+        rsx_fp_readback(sh->fp, b->code, 256);
+    }
     prof_exit();
 
     /* PHASE PROFILE: transform maths.  The three rsx_vp_constants uploads in
