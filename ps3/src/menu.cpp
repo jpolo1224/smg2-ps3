@@ -6,7 +6,9 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 #include <initializer_list>
+#include <vector>
 #include <sysutil/sysutil.h>
 
 struct GxSink {  // ps3/gx/src/platform/ps3/renderer_glue.c
@@ -57,38 +59,122 @@ int settings_language() {
     return l == 2 ? 3 : l == 3 ? 4 : 1;
 }
 
-// ---- what is drawn: rectangles of one picture, which has the letters and a white spot. Places are of a screen of 1280 x 720
+// ---- what is drawn: rectangles out of two pictures. One is made here (letters to fall back on, a white spot, round shapes), the
+// other is the game's own font, read from the player's disc. Places are of a screen of 1280 x 720
 namespace {
-constexpr uint32_t CORNERS = 0x9C280000u, LIST_BYTES = 128u << 10, LETTERS = 0x9C400000u;  // behind the ring of gx_front.cpp
-enum { LISTS = 4, MOST = 2000, SIDE = 512 };
+constexpr uint32_t CORNERS = 0x9C280000u, LIST_BYTES = 192u << 10, OURS = 0x9C400000u, GAMES = 0x9C420000u;  // behind the ring of gx_front.cpp
+enum { LISTS = 4, MOST = 4000, SIDE = 512, BATCHES = 256, ROUND_X = 4, RING_X = 80, ROUND_Y = 340, ROUND = 64 };
 struct Corner { int16_t x, y; uint32_t color; uint16_t u, v; };
 static_assert(sizeof(Corner) == 12 && MOST * 4 * sizeof(Corner) <= LIST_BYTES);
-Corner* s_to; uint32_t s_n, s_count[LISTS];
+struct Picture { uint32_t at; uint16_t w, h; } s_picture[2] = {{OURS, SIDE, SIDE}, {GAMES, 256, 512}};
+struct Batch { uint32_t picture, first, count; };
+struct List { Batch batch[BATCHES]; uint32_t batches; } s_list[LISTS];
+Corner* s_to; List* s_now; uint32_t s_n;
 std::atomic<int> s_newest{-1}, s_playing{-1}, s_before{-1};
 
-void put(float x, float y, float w, float h, float u, float v, float uw, float vh, uint32_t c) {
+// a place in a picture, drawn from color c above to d below
+void put(uint32_t picture, float x, float y, float w, float h, float u, float v, float uw, float vh, uint32_t c, uint32_t d) {
     if (s_n + 4 > MOST * 4) return;
-    const auto at = [](float a) { return int16_t(a * 8); }; const auto uv = [](float a) { return uint16_t(a * (32768.0f / SIDE)); };
-    const int16_t l = at(x), r = at(x + w), t = at(y), b = at(y + h); const uint16_t ul = uv(u), ur = uv(u + uw), vt = uv(v), vb = uv(v + vh);
-    Corner* const p = s_to + s_n; p[0] = {l, t, c, ul, vt}; p[1] = {r, t, c, ur, vt}; p[2] = {r, b, c, ur, vb}; p[3] = {l, b, c, ul, vb}; s_n += 4;
+    if (!s_now->batches || s_now->batch[s_now->batches - 1].picture != picture) { if (s_now->batches == BATCHES) return; s_now->batch[s_now->batches++] = {picture, s_n, 0}; }
+    const float ku = 32768.0f / s_picture[picture].w, kv = 32768.0f / s_picture[picture].h; const auto at = [](float a) { return int16_t(a * 8); };
+    const int16_t l = at(x), r = at(x + w), t = at(y), b = at(y + h); const uint16_t ul = uint16_t(u * ku), ur = uint16_t((u + uw) * ku), vt = uint16_t(v * kv), vb = uint16_t((v + vh) * kv);
+    Corner* const p = s_to + s_n; p[0] = {l, t, c, ul, vt}; p[1] = {r, t, c, ur, vt}; p[2] = {r, b, d, ur, vb}; p[3] = {l, b, d, ul, vb}; s_n += 4; s_now->batch[s_now->batches - 1].count += 4;
 }
-void box(float x, float y, float w, float h, uint32_t c) { put(x, y, w, h, 84, FONT_RING + 4, 6, 6, c); }
-float wide(const char* s, float size) { float w = 0; for (; *s; s++) if (*s >= 32 && *s < 127) w += font_at[*s - 32][3]; return w * size / (16.0f * FONT_SIZE); }
-void text(float x, float y, float size, const char* s, uint32_t c) {  // y: the top of the line
-    const float k = size / FONT_SIZE;
-    for (; *s; s++) { if (*s < 32 || *s > 126) continue; const short* a = font_at[*s - 32]; if (*s != ' ') put(x + a[4] * k, y, a[2] * k, FONT_HIGH * k, a[0], a[1], a[2], FONT_HIGH, c); x += a[3] * k / 16; }
+void box(float x, float y, float w, float h, uint32_t c, uint32_t d) { put(0, x, y, w, h, 84, FONT_RING + 4, 6, 6, c, d); }
+void box(float x, float y, float w, float h, uint32_t c) { box(x, y, w, h, c, c); }
+uint32_t mix(uint32_t a, uint32_t b, float t) { uint32_t o = 0; for (int s = 0; s < 32; s += 8) o |= uint32_t(float(a >> s & 255) * (1 - t) + float(b >> s & 255) * t) << s; return o; }
+// a box with round corners of radius r
+void round(float x, float y, float w, float h, float r, uint32_t c, uint32_t d) {
+    constexpr float R = ROUND / 2; const uint32_t m = mix(c, d, r / h), n = mix(c, d, 1 - r / h);
+    put(0, x, y, r, r, ROUND_X, ROUND_Y, R, R, c, m); put(0, x + w - r, y, r, r, ROUND_X + R, ROUND_Y, R, R, c, m);
+    put(0, x, y + h - r, r, r, ROUND_X, ROUND_Y + R, R, R, n, d); put(0, x + w - r, y + h - r, r, r, ROUND_X + R, ROUND_Y + R, R, R, n, d);
+    box(x + r, y, w - 2 * r, r, c, m); box(x + r, y + h - r, w - 2 * r, r, n, d); if (h > 2 * r) box(x, y + r, w, h - 2 * r, m, n);
 }
-void letters() {  // four bits a dot, in tiles of 8 x 8
-    uint8_t* const to = ram(LETTERS); std::memset(to, 0, SIDE * SIDE / 2); uint32_t n = 0;
-    for (uint32_t i = 0; i < sizeof font_runs; i++) for (int k = font_runs[i] >> 4; k >= 0 && n < SIDE * SIDE; k--, n++) {
-        const uint32_t x = n % SIDE, y = n / SIDE; to[(y / 8 * (SIDE / 8) + x / 8) * 32 + y % 8 * 4 + x % 8 / 2] |= uint8_t((font_runs[i] & 15) << (x & 1 ? 0 : 4));
+void outline(float x, float y, float w, float h, float r, uint32_t c) {
+    constexpr float R = ROUND / 2; const float t = r * 5 / R;
+    put(0, x, y, r, r, RING_X, ROUND_Y, R, R, c, c); put(0, x + w - r, y, r, r, RING_X + R, ROUND_Y, R, R, c, c);
+    put(0, x, y + h - r, r, r, RING_X, ROUND_Y + R, R, R, c, c); put(0, x + w - r, y + h - r, r, r, RING_X + R, ROUND_Y + R, R, R, c, c);
+    box(x + r, y, w - 2 * r, t, c); box(x + r, y + h - t, w - 2 * r, t, c); box(x, y + r, t, h - 2 * r, c); box(x + w - t, y + r, t, h - 2 * r, c);
+}
+
+// ---- letters
+struct Letter { float u, v, w, h, left, top, step; };  // in ems
+Letter s_letters[95]; uint32_t s_font;
+void ourLetters() { for (int i = 0; i < 95; i++) { const short* a = font_at[i]; constexpr float k = 1.0f / FONT_SIZE; s_letters[i] = {float(a[0]), float(a[1]), float(a[2]), FONT_HIGH, a[4] * k, 0, a[3] * k / 16}; } s_font = 0; }
+uint32_t be(const uint8_t* p) { return uint32_t(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+uint32_t half(const uint8_t* p) { return uint32_t(p[0]) << 8 | p[1]; }
+std::vector<uint8_t> unpacked(const char* path) {  // a file as Nintendo packs them
+    std::vector<uint8_t> in, out; FILE* f = fopen(path, "rb"); if (!f) return out;
+    fseek(f, 0, SEEK_END); const long size = ftell(f); fseek(f, 0, SEEK_SET);
+    if (size > 16 && size < 4 << 20) { in.resize(size_t(size)); if (fread(in.data(), 1, in.size(), f) != in.size()) in.clear(); }
+    fclose(f); if (in.size() < 16 || memcmp(in.data(), "Yaz0", 4)) return in;
+    const size_t n = be(&in[4]); if (n > 4 << 20) return out;
+    out.reserve(n); size_t i = 16;
+    while (out.size() < n) {
+        if (i >= in.size()) return {};
+        const uint8_t bits = in[i++];
+        for (int b = 128; b && out.size() < n; b >>= 1) {
+            if (bits & b) { if (i >= in.size()) return {}; out.push_back(in[i++]); continue; }
+            if (i + 2 >= in.size() + (in[i] >> 4 ? 1 : 0)) return {};
+            const uint32_t w = half(&in[i]), back = (w & 0xFFF) + 1; i += 2; uint32_t k = w >> 12; if (k) k += 2; else k = in[i++] + 18u;
+            if (back > out.size()) return {};
+            while (k-- && out.size() < n) out.push_back(out[out.size() - back]);
+        }
     }
+    return out;
+}
+bool gameLetters() {
+    const std::vector<uint8_t> a = unpacked(PS3_USRDIR "/disc/files/LocalizeData/UsEnglish/LayoutData/Font.arc"); static const char name[] = "MessageFont26.brfnt";
+    const auto has = [&](size_t o, size_t n) { return o <= a.size() && n <= a.size() - o; };
+    if (!has(0, 64) || memcmp(a.data(), "RARC", 4)) return false;
+    const size_t data = be(&a[12]) + 32, count = be(&a[40]), files = 32 + be(&a[44]), names = 32 + be(&a[52]); size_t f = 0;
+    for (size_t i = 0; i < count && has(files + 20 * i, 20); i++) { const uint8_t* e = &a[files + 20 * i]; const size_t s = names + half(e + 6); if (has(s, sizeof name) && !memcmp(&a[s], name, sizeof name)) f = data + be(e + 8); }
+    if (!f || !has(f, 16) || memcmp(&a[f], "RFNT", 4)) return false;
+    size_t sheet = 0, widths = 0; uint32_t cw = 0, ch = 0, across = 0, down = 0, first = 0;  // FINF names its parts by where they are in the file, past their heads
+    for (size_t o = f + half(&a[f + 12]), k = half(&a[f + 14]); k-- && has(o, 48);) {
+        const uint8_t* p = &a[o];
+        if (!memcmp(p, "TGLP", 4)) { cw = p[8]; ch = p[9]; across = half(p + 20); down = half(p + 22); if (half(p + 18) != 0 || half(p + 24) != 256 || half(p + 26) != 512) return false; sheet = f + be(p + 28); }
+        else if (!memcmp(p, "CWDH", 4)) { if (half(p + 8)) return false; widths = o + 16; }
+        else if (!memcmp(p, "CMAP", 4) && half(p + 8) == 32 && half(p + 12) == 0) first = half(p + 20);
+        o += be(p + 4); if (!be(p + 4)) break;
+    }
+    if (!sheet || !widths || !has(sheet, 65536) || !has(widths, 3 * (first + 95)) || across * down < first + 95) return false;
+    std::memcpy(ram(GAMES), &a[sheet], 65536); const float k = 1.0f / 27;
+    for (uint32_t i = 0; i < 95; i++) {
+        const uint32_t g = first + i; const uint8_t* w = &a[widths + 3 * g];
+        s_letters[i] = {float(g % across * (cw + 1) + 1), float(g / across * (ch + 1) + 1), float(w[1]), float(ch), int8_t(w[0]) * k, 0, int8_t(w[2]) * k};
+    }
+    s_font = 1; return true;
+}
+const Letter* letter(char c) { return c >= 32 && c < 127 ? &s_letters[c - 32] : nullptr; }
+float scale() { return s_font ? 1.0f / 27 : 1.0f / FONT_SIZE; }
+float wide(const char* s, float size) { float w = 0; for (; *s; s++) if (const Letter* l = letter(*s)) w += l->step; return w * size; }
+void text(float x, float y, float size, const char* s, uint32_t c, uint32_t d) {  // y: the top of the line
+    const float k = scale() * size;
+    for (; *s; s++) if (const Letter* l = letter(*s)) { if (*s != ' ') put(s_font, x + l->left * size, y, l->w * k, l->h * k, l->u, l->v, l->w, l->h, c, d); x += l->step * size; }
+}
+void text(float x, float y, float size, const char* s, uint32_t c) { text(x, y, size, s, c, c); }
+void edged(float x, float y, float size, const char* s, uint32_t c, uint32_t d, uint32_t edge, float e) {  // with an edge all around
+    static const float to[8][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-.7f, -.7f}, {.7f, -.7f}, {-.7f, .7f}, {.7f, .7f}};
+    for (auto& t : to) text(x + t[0] * e, y + t[1] * e, size, s, edge);
+    text(x, y, size, s, c, d);
+}
+void pictures() {  // ours: four bits a dot, in tiles of 8 x 8
+    uint8_t* const to = ram(OURS); std::memset(to, 0, SIDE * SIDE / 2);
+    const auto dot = [&](uint32_t x, uint32_t y, uint32_t v) { to[(y / 8 * (SIDE / 8) + x / 8) * 32 + y % 8 * 4 + x % 8 / 2] |= uint8_t(v << (x & 1 ? 0 : 4)); };
+    uint32_t n = 0; for (uint32_t i = 0; i < sizeof font_runs; i++) for (int k = font_runs[i] >> 4; k >= 0 && n < SIDE * SIDE; k--, n++) if (n / SIDE < FONT_ROWS) dot(n % SIDE, n / SIDE, font_runs[i] & 15);
+    for (int y = 0; y < ROUND; y++) for (int x = 0; x < ROUND; x++) {
+        const float a = float(x) + .5f - ROUND / 2, b = float(y) + .5f - ROUND / 2, in = ROUND / 2 - sqrtf(a * a + b * b), edge = 5.5f - in;
+        const auto part = [](float v) { return uint32_t((v < 0 ? 0 : v > 1 ? 1 : v) * 15 + .5f); };
+        dot(uint32_t(ROUND_X + x), uint32_t(ROUND_Y + y), part(in + .5f)); dot(uint32_t(RING_X + x), uint32_t(ROUND_Y + y), part((in + .5f < edge ? in + .5f : edge)));
+    }
+    if (!gameLetters()) { ourLetters(); ps3_log("[menu] the disc's letters could not be read\n"); }
 }
 
 enum { DO_BACK = 100, DO_STANDARD };
 struct Tab { const char* name; short rows[12]; const char* note; };
 const Tab TABS[] = {
-    {"Game", {S_LANGUAGE, S_VOLUME, S_RUMBLE, S_RUMBLE_SIZE, DO_STANDARD, DO_BACK, -1}, "A new language is there the next time the game starts."},
+    {"Game", {S_LANGUAGE, S_VOLUME, S_RUMBLE, S_RUMBLE_SIZE, DO_STANDARD, DO_BACK, -1}, "A new language starts the next time you open the game."},
     {"Buttons", {S_CROSS, S_CIRCLE, S_SQUARE, S_TRIANGLE, S_L1, S_R1, S_L2, S_R2, DO_STANDARD, DO_BACK, -1}, nullptr},
     {"Sticks", {S_POINTER, S_POINTER_TURNED, S_DEAD, DO_STANDARD, DO_BACK, -1}, "The right stick moves the pointer. Pressing it in puts the pointer back in the middle."}};
 constexpr int TAB_COUNT = sizeof TABS / sizeof *TABS;
@@ -98,31 +184,42 @@ void close() { menu_open = false; save(); }
 
 void paint() {
     int k = 0; while (k == s_newest.load() || k == s_playing.load() || k == s_before.load()) k++;  // three can be taken, there are four
-    s_to = reinterpret_cast<Corner*>(ram(CORNERS + uint32_t(k) * LIST_BYTES)); s_n = 0;
-    constexpr uint32_t WHITE = 0xFFFFFFFFu, SOFT = 0xB9C4D6FFu, RED = 0xE5232BFFu, GOLD = 0xFFD23FFFu;
-    box(0, 0, 1280, 720, 0x000000A0u); box(150, 50, 980, 620, 0x182238F0u); box(150, 50, 980, 64, RED); text(176, 62, 30, "Settings", WHITE);
-    const char* const pages = "L1 / R1: page"; text(1104 - wide(pages, 20), 70, 20, pages, WHITE);
-    float x = 176; for (int i = 0; i < TAB_COUNT; i++) { const float w = wide(TABS[i].name, 23); if (i == s_tab) box(x - 10, 158, w + 20, 4, GOLD); text(x, 124, 23, TABS[i].name, i == s_tab ? WHITE : SOFT); x += w + 44; }
-    const float h = 38, size = 23; float y = 178; const int n = rows();
+    s_to = reinterpret_cast<Corner*>(ram(CORNERS + uint32_t(k) * LIST_BYTES)); s_n = 0; s_now = &s_list[k]; s_now->batches = 0;
+    // the colors of the game's own pause menu
+    constexpr uint32_t WHITE = 0xFFFFFFFFu, TEAL = 0x3FA9ABEEu, DARK = 0x505058FFu, BLUE = 0x2E6FF0FFu, SKY = 0x4FA8F0FFu, YELLOW = 0xFFE24AFFu, SHADE = 0x00000050u;
+    box(0, 0, 1280, 720, 0x00000048u);
+    round(146, 92, 996, 576, 36, SHADE, SHADE); round(142, 84, 996, 576, 36, TEAL, TEAL); outline(148, 90, 984, 564, 31, WHITE);
+    edged(176, 34, 66, "Settings", SKY, BLUE, 0x00000030u, 9); edged(176, 32, 66, "Settings", SKY, BLUE, WHITE, 6);
+    float x = 560; for (int i = 0; i < TAB_COUNT; i++) {
+        const float w = wide(TABS[i].name, 27) + 44; if (i == s_tab) round(x, 108, w, 42, 21, WHITE, 0xBFE4FFFFu);
+        text(x + 22, 111, 27, TABS[i].name, i == s_tab ? DARK : WHITE); x += w + 12;
+    }
+    text(516, 111, 27, "L1", YELLOW); text(x + 6, 111, 27, "R1", YELLOW);
+    const float h = 41, size = 26; float y = 164; const int n = rows();
     for (int i = 0; i < n; i++, y += h) {
-        const int id = TABS[s_tab].rows[i]; const bool on = i == s_row; if (on) box(166, y, 948, h - 3, 0x2B4A86FFu);
-        const uint32_t c = on ? WHITE : SOFT; const float ty = y + (h - 3 - size * FONT_HIGH / FONT_SIZE) / 2;
-        text(184, ty, size, id == DO_BACK ? "Back to the game" : id == DO_STANDARD ? "Standard settings for this page" : SETTINGS[id].name, c);
+        const int id = TABS[s_tab].rows[i]; const bool on = i == s_row;
+        if (on) { round(168, y + 2, 944, h, 20, SHADE, SHADE); round(166, y - 1, 948, h, 20, 0x6FE6FFFFu, 0x3C78E0FFu); round(170, y + 3, 940, h - 8, 16, WHITE, 0xA9C4F2FFu); }
+        const uint32_t c = on ? DARK : WHITE; const float ty = y + (h - 2 - size * 32 / 27) / 2;
+        text(196, ty, size, id == DO_BACK ? "Back" : id == DO_STANDARD ? "Reset this page" : SETTINGS[id].name, c);
         if (id >= S_COUNT) continue;
         const Setting& q = SETTINGS[id]; char v[48]; if (q.names) snprintf(v, sizeof v, "%s", q.names[set[id] - q.low]); else snprintf(v, sizeof v, "%d%%", set[id]);
         const float w = wide(v, size);
-        if (q.names) { text(1084 - w, ty, size, v, c); if (on) { text(1084 - w - 24, ty, size, "<", GOLD); text(1092, ty, size, ">", GOLD); } }
-        else { const float part = float(set[id] - q.low) / float(q.high - q.low); text(1096 - w, ty, size, v, c); box(780, y + h / 2 - 4, 220, 5, 0x44536FFFu); box(780, y + h / 2 - 4, 220 * part, 5, GOLD); box(776 + 220 * part, y + h / 2 - 9, 8, 15, WHITE); }
+        if (q.names) { text(1070 - w, ty, size, v, c); if (on) { text(1070 - w - 26, ty, size, "<", BLUE); text(1078, ty, size, ">", BLUE); } }
+        else {
+            const float part = float(set[id] - q.low) / float(q.high - q.low), my = y + h / 2 - 2; text(1084 - w, ty, size, v, c);
+            round(740, my - 5, 240, 10, 5, on ? 0x8FA6C8FFu : 0x1F6F78FFu, on ? 0x8FA6C8FFu : 0x1F6F78FFu); if (part > .05f) round(740, my - 5, 240 * part, 10, 5, YELLOW, 0xFFB52AFFu);
+            round(740 + 240 * part - 11, my - 11, 22, 22, 11, BLUE, BLUE); round(740 + 240 * part - 8, my - 8, 16, 16, 8, WHITE, 0xD8E8FFFFu);
+        }
     }
-    if (TABS[s_tab].note) text(184, y + 12, 20, TABS[s_tab].note, SOFT);
-    const char* const keys = "Cross: choose     Circle: back     Left / Right: change"; text(640 - wide(keys, 20) / 2, 636, 20, keys, SOFT);
-    s_count[k] = s_n; s_newest.store(k, std::memory_order_release);
+    if (TABS[s_tab].note) text(196, y + 14, 23, TABS[s_tab].note, 0xE8FFFFFFu);
+    const char* const keys = "Cross: choose    Circle: back    Left / Right: change"; text(640 - wide(keys, 22) / 2, 610, 22, keys, WHITE);
+    s_newest.store(k, std::memory_order_release);
 }
 }
 bool menu_open;
 void menu_input(unsigned held) {
     static unsigned was; static int again; unsigned hit = held & ~was; was = held;
-    if (hit & M_OPEN) { if (menu_open) close(); else { static bool made; if (!made) { made = true; letters(); } menu_open = true; s_row = 0; } hit = 0; }
+    if (hit & M_OPEN) { if (menu_open) close(); else { static bool made; if (!made) { made = true; pictures(); } menu_open = true; s_row = 0; } hit = 0; }
     if (!menu_open) { if (s_newest.load(std::memory_order_relaxed) >= 0) s_newest.store(-1, std::memory_order_release); return; }
     if (held & 15) { if (hit & 15) again = 24; else if (--again <= 0) { hit |= held & 15; again = 5; } }
     if (hit & (M_PREV | M_NEXT)) { s_tab = (s_tab + (hit & M_NEXT ? 1 : TAB_COUNT - 1)) % TAB_COUNT; s_row = 0; hit = 0; }
@@ -168,13 +265,17 @@ void menu_play() {
     xf(0x1008, 0x11); xf(0x1009, 1); xf(0x100E, 1); xf(0x1010, 1); xf(0x1012, 0); xf(0x103F, 1); xf(0x1040, 5 << 7);
     xff(0x101A, {w / 2.0f, h / -2.0f, 16777215.0f, x + w / 2.0f + 342, y + h / 2.0f + 342, 16777215.0f});
     xff(0x1020, {2 / 1280.0f, -1, -2 / 720.0f, 1, -1, -0.5f}); xf(0x1026, 1);
-    bp(0x80, 1 << 4 | 4 << 5); bp(0x84, 0); bp(0x88, (SIDE - 1) | (SIDE - 1) << 10 | 0 << 20); bp(0x94, (LETTERS & 0x1FFFFFFFu) >> 5);
-    bp(0x30, SIDE - 1); bp(0x31, SIDE - 1);
     const auto color = [&](uint32_t r, uint32_t c) { bp(r, (c >> 24) | (c & 255) << 12); for (int n = 0; n < 3; n++) bp(r + 1, (c >> 8 & 255) | (c >> 16 & 255) << 12); };
     color(0xE2, 0xFFFFFF00u); color(0xE4, 0xFFFFFFFFu);
-    for (uint32_t done = 0; done < s_count[k];) {
-        const uint32_t n = s_count[k] - done < 2048 ? s_count[k] - done : 2048;
-        s.draw(s.ctx, 0x80, 7, uint16_t(n), ram(CORNERS + uint32_t(k) * LIST_BYTES + done * uint32_t(sizeof(Corner))), sizeof(Corner)); done += n;
+    const List& l = s_list[k];
+    for (uint32_t i = 0; i < l.batches; i++) {
+        const Batch& b = l.batch[i]; const Picture& t = s_picture[b.picture];
+        bp(0x80, 1 << 4 | 4 << 5); bp(0x84, 0); bp(0x88, uint32_t(t.w - 1) | uint32_t(t.h - 1) << 10); bp(0x94, (t.at & 0x1FFFFFFFu) >> 5);
+        bp(0x30, t.w - 1u); bp(0x31, t.h - 1u);
+        for (uint32_t done = 0; done < b.count;) {
+            const uint32_t n = b.count - done < 2048 ? b.count - done : 2048;
+            s.draw(s.ctx, 0x80, 7, uint16_t(n), ram(CORNERS + uint32_t(k) * LIST_BYTES + (b.first + done) * uint32_t(sizeof(Corner))), sizeof(Corner)); done += n;
+        }
     }
     gx_overlay_end();
 }

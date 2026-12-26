@@ -120,6 +120,7 @@ bool paused() {  // is the game's scene in the state of its pause menu, or about
     const uint32_t state = follow(follow(follow(at(GAME), 0x24), 300), 4), next = follow(state, 8);
     return (next ? next : follow(state, 4)) == 0x807D5314u;
 }
+constexpr int PAUSES = 24;  // the game pauses once + was held for 12 of its pictures
 void settingsMenu() {
     static int since; static bool swallow, pause; const padData p = s_pad; const bool both = p.len > 0 && p.BTN_SELECT && p.BTN_START;
     unsigned m = both ? M_OPEN : 0;
@@ -134,8 +135,8 @@ void settingsMenu() {
     std::memset(&s_pad, 0, sizeof s_pad); s_pad.len = p.len; s_pad.ANA_L_H = s_pad.ANA_L_V = s_pad.ANA_R_H = s_pad.ANA_R_V = 128;
     if (!menu_open) return;
     if (since == 6) pause = !paused();
-    if (pause && since >= 6 && since < 12) s_pad.BTN_START = 1;
-    if (since < 12) since++;
+    if (pause && since >= 6 && since < 6 + PAUSES) s_pad.BTN_START = 1;
+    if (since < 6 + PAUSES) since++;
 }
 }
 // Once for every refresh
@@ -148,6 +149,8 @@ void input_field() {
     if (n < 0) return;
     if (ioPadGetData(n, &now) == 0 && now.len > 0) real = now;
     s_pad = real;
+    static int owed; static bool was; const bool start = real.len > 0 && real.BTN_START;  // pressing Start is enough, it need not be held
+    if (start && !was && !paused()) owed = PAUSES; was = start; if (owed > 0) { owed--; if (!real.BTN_SELECT && !menu_open) s_pad.BTN_START = 1; }
     if (s_taken) std::memset(&s_pad, 0, sizeof s_pad);
     settingsMenu();
     static bool motor; if (motor != (s_motor && !s_taken && !menu_open && set[S_RUMBLE])) { motor = !motor; padActParam a; std::memset(&a, 0, sizeof a); a.small_motor = motor; a.large_motor = motor ? 160 * set[S_RUMBLE_SIZE] / 100 : 0; ioPadSetActDirect(n, &a); }

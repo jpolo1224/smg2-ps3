@@ -259,7 +259,7 @@ void loadBp(uint32_t w) {
     if (w >> 24 == 0x52) {
         if (w & 0x4000) { s_later = w; return; }
         skipCopy(w);
-        if (!s_skip.now) { menu_play(); mkw_sink_load_bp(nullptr, w); }
+        if (!s_skip.now) mkw_sink_load_bp(nullptr, w);
         return;
     }
     mkw_sink_load_bp(nullptr, w);
