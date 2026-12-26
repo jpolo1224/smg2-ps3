@@ -338,10 +338,13 @@ void housekeeping() {
         static int test = -1; static uint64_t from; if (test < 0) { FILE* f = std::fopen("/dev_hdd0/game/" PS3_ID "/USRDIR/debug/ps_menu.txt", "r"); test = 0; if (f) { if (std::fscanf(f, "%d", &test) != 1) test = 1; std::fclose(f); } from = t; }
         if (test) { const bool open = (t - from) / 79800000u % 20 >= 14; if (open != s_menu) { ps3_log("[ps3] the test menu %s, %u pictures shown, %u flips were never told of\n", open ? "opens" : "closes", unsigned(rsx_flips_shown()), unsigned(g_flips_lost)); s_menu = open; rsx_hold_flips = open ? test : 0; } }
     }
-    {   // debug/trace.txt: one picture's shapes and the textures made by drawing are written to files next to it, and it is removed
+    {   // debug/trace.txt: one picture's shapes, the textures made by drawing and the game's memory are written to files next to it, and it is removed
         static int asks = -1; static uint64_t looked; struct stat st; static const char file[] = "/dev_hdd0/game/" PS3_ID "/USRDIR/debug/trace.txt";
         if (asks < 0) asks = !stat("/dev_hdd0/game/" PS3_ID "/USRDIR/debug", &st);
-        if (asks == 2 && !g_ftrace_arm) { asks = 1; for (unsigned i = 0; i < 96; i++) gx_render_dump_copy(i, ps3_log); ps3_log("[gx] a picture was written down\n"); }
+        if (asks == 2 && !g_ftrace_arm) { asks = 1; for (unsigned i = 0; i < 96; i++) gx_render_dump_copy(i, ps3_log);
+            const struct { const char* name; uint32_t from, size; } parts[] = {{"mem1", 0x80000000u, 24u << 20}, {"mem2", 0x90000000u, 64u << 20}};
+            for (auto& m : parts) { char p[128]; std::snprintf(p, sizeof p, "/dev_hdd0/game/%s/USRDIR/debug/%s.bin", PS3_ID, m.name); if (FILE* f = std::fopen(p, "wb")) { std::fwrite(ram(m.from), 1, m.size, f); std::fclose(f); } }
+            ps3_log("[gx] a picture and the game's memory were written down\n"); }
         if (asks == 1 && t - looked > TICKS) { looked = t; if (!stat(file, &st)) { unlink(file); g_ftrace_arm = 1; asks = 2; } }
     }
     if (t - report < 79800000ull * 10) return;
