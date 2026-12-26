@@ -105,7 +105,8 @@ bool ask(const char* text, bool question) {
 struct Bar {
     bool open; int at = 0; uint64_t all, done = 0;
     Bar(const char* text, uint64_t bytes) : all(bytes ? bytes : 1) {
-        show(); open = !msgDialogOpen2(msgType(MSG_DIALOG_MUTE_ON | MSG_DIALOG_SINGLE_PROGRESSBAR | MSG_DIALOG_DISABLE_CANCEL_ON), text, nullptr, nullptr, nullptr);
+        const bool up = screen();  // nothing may have been asked before: without a picture a console shows no window
+        show(); open = up && !msgDialogOpen2(msgType(MSG_DIALOG_MUTE_ON | MSG_DIALOG_SINGLE_PROGRESSBAR | MSG_DIALOG_DISABLE_CANCEL_ON), text, nullptr, nullptr, nullptr);
     }
     void add(uint64_t n) {
         done += n; const int percent = int(std::min<uint64_t>(done * 100 / all, 100));
@@ -119,8 +120,9 @@ uint64_t room() {
     lv2syscall3(840, (u64)(uintptr_t)"/dev_hdd0", (u64)(uintptr_t)&all, (u64)(uintptr_t)&ours);
     return p1 ? 0 : ours;
 }
+constexpr uint64_t SPARE = 64ull << 20;
 bool enough(uint64_t bytes) {
-    if (room() >= bytes + (64ull << 20)) return true;
+    if (room() >= bytes + SPARE) return true;
     char say[160]; snprintf(say, sizeof say, "There is not enough free space on the console. This needs %u MB.", unsigned((bytes >> 20) + 64));
     ask(say, false);
     return false;
@@ -157,17 +159,18 @@ bool copyGame(const std::string& from) {
     std::vector<std::string> folders; std::vector<File> files; uint64_t bytes = 0;
     list(from, "/sys", folders, files, bytes); list(from, "/files", folders, files, bytes);
     ps3_log("[import] the game's files are on USB: %u, %u MB\n", unsigned(files.size()), unsigned(bytes >> 20));
-    if (!enough(bytes)) return false;
     const std::string to = DISC ".part";  // takes its name when all of it is there
-    mkdir(to.c_str(), 0777);
-    for (const std::string& f : folders) mkdir((to + f).c_str(), 0777);
     char* piece = static_cast<char*>(memalign(128, PIECE));
-    bool ok = piece != nullptr;
+    bool ok = piece != nullptr, fits;
     {
         Bar bar("Copying the game to the console. This is only done once.\nLeave the USB drive plugged in.", bytes);
-        for (const File& f : files) if (!(ok = ok && copy({from + f.path, f.size}, to + f.path, piece, bar))) { ps3_log("[import] stopped at %s\n", f.path.c_str()); break; }
+        settle();  // the window is there before the slow part: a full disk takes long to say how much is free
+        fits = room() >= bytes + SPARE;
+        if (fits) { mkdir(to.c_str(), 0777); for (const std::string& f : folders) { mkdir((to + f).c_str(), 0777); show(); } }
+        if (fits) for (const File& f : files) if (!(ok = ok && copy({from + f.path, f.size}, to + f.path, piece, bar))) { ps3_log("[import] stopped at %s\n", f.path.c_str()); break; }
     }
     free(piece);
+    if (!fits) { enough(bytes); return false; }
     if (ok && isFolder(DISC)) rename(DISC, (DISC ".old" + std::to_string(unsigned(room() >> 20))).c_str());  // not a game that can be played
     ok = ok && !rename(to.c_str(), DISC);
     ps3_log("[import] the game %s\n", ok ? "was copied" : "could not be copied");

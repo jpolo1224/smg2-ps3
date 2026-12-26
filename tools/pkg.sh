@@ -7,7 +7,7 @@ R=$(cd "$(dirname "$0")/.." && pwd); B=$R/tools-local/ppu/bin/powerpc64-ps3-elf;
 mkdir -p "$D/USRDIR"
 "$B-strip" -o "$R/build/stripped.elf" "$R/out/EBOOT.BIN"
 printf '\x66' | dd of="$R/build/stripped.elf" bs=1 seek=7 conv=notrunc 2>/dev/null # strip forgets which system it is for
-cp "$R/art/ICON0.PNG" "$D/"
+cp "$R/art/ICON0.PNG" "$R/art/PIC1.PNG" "$D/"
 python3 -I "$R/tools/sfo.py" "$D/PARAM.SFO" STEST0002 "stest2"
 cp "$R/out/ci/spu/vtx_spu.elf" "$R/out/ci/spu/sound_spu.elf" "$D/USRDIR/"
 part() { printf '\n\n======== %s ========\n\n' "$1"; cat "$2"; }
@@ -17,7 +17,7 @@ part() { printf '\n\n======== %s ========\n\n' "$1"; cat "$2"; }
   part "PS3 compatibility code" "$R/ps3/compat/LICENSE"
   part "PSL1GHT and its RSX library" "$R/ps3/gx/src/librsx/LICENSE"; } > "$D/USRDIR/licenses.txt"
 # nothing from the disc may ever ship as a file
-if find "$D" -type f | sed "s|^$D/||" | grep -vxE 'ICON0.PNG|PARAM.SFO|USRDIR/(vtx_spu.elf|sound_spu.elf|licenses.txt)'; then echo "a file that doesn't belong in the package"; exit 1; fi
+if find "$D" -type f | sed "s|^$D/||" | grep -vxE 'ICON0.PNG|PIC1.PNG|PARAM.SFO|USRDIR/(vtx_spu.elf|sound_spu.elf|licenses.txt)'; then echo "a file that doesn't belong in the package"; exit 1; fi
 python3 -I "$R/tools/package.py" "$R/build/stripped.elf" "$D" "$ID" "$R/tools-local/sign" "$R/out/stest2.pkg"
 python3 -I "$R/tools/package.py" read "$R/out/stest2.pkg" "$R/tools-local/sign"
 md5 "$R/out/stest2.pkg"
