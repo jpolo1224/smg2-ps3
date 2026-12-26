@@ -1271,7 +1271,8 @@ int tev_generate(const BPState *bp, FPEmitter *e, TevProgramInfo *info)
         /* The indirect unit runs whether or not the stage samples anything:
          * it can still produce the alpha bump, and it still carries the
          * coordinate forward for a later stage to add to. */
-        const u32 modes = bp->tex[st->tex_map & 7u].mode0;
+        /* what the sampler repeats by itself needs nothing here */
+        const u32 modes = g_tev_intensity_maps >> (16u + (st->tex_map & 7u)) & 1u ? 0u : bp->tex[st->tex_map & 7u].mode0;
         const int by_fetch = !plan.live && (g_tev_proj_coords >> (st->tex_coord & 7u) & 1u) &&
                              (modes & 3u) != 1u && (modes >> 2 & 3u) != 1u;   /* the fetch itself divides */
         FPSrc coord = plan.live ? emit_ind_coord(e, bp, i, &plan)
@@ -1296,20 +1297,15 @@ int tev_generate(const BPState *bp, FPEmitter *e, TevProgramInfo *info)
         ras = bumped ? fp_temp(TEV_REG_BUMP) : ras_source(st->ras_channel);
 
         if (st->tex_enable) {
-            const BPTexture *tx = &bp->tex[st->tex_map & 7u];
-            unsigned wrap_s = tx->mode0 & 3u, wrap_t = (tx->mode0 >> 2) & 3u;
+            unsigned wrap_s = modes & 3u, wrap_t = (modes >> 2) & 3u;
 
             /* GX_REPEAT, in the program rather than only on the sampler.
              *
-             * Every texture this backend uploads is a *linear* RSX texture --
-             * it has to be, because Wii art is routinely a size the swizzled
-             * layout cannot express (233x167, 831x316, 8x167 on the title
-             * screen alone). The NV4x sampler treats a linear texture as a
-             * rectangle texture, and a rectangle texture clamps: the wrap mode
-             * written to the unit is accepted and then ignored. A title that
-             * tiles a 32x32 pattern thirty times down a full-screen quad --
-             * which is exactly what draw 3 of the Mario Kart Wii title screen
-             * does -- gets one stretched copy instead.
+             * Only for an image that lies in rows (gx_render.c, tex_native):
+             * the RSX's sampler does not repeat those, whatever the unit is
+             * told. It does with the others, and there this would be worse than
+             * needless: where the fraction jumps from 1 to 0 the sampler takes
+             * the smallest level, which draws a line along every edge.
              *
              * Taking the fractional part of the coordinate first reproduces
              * the repeat for the sampled texel, needs nothing from the

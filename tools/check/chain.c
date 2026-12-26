@@ -17,42 +17,29 @@ static void *mem_ptr(u32 a) { return 0; }
 static u32 swap(u32 v) { return __builtin_bswap32(v); }
 // the plain way, as it was
 static u32 oldIndex(u32 x, u32 y, u32 w, u32 h) { u32 idx = 0, shift = 0; while (w > 1 || h > 1) { if (w > 1) { idx |= (x & 1u) << shift; x >>= 1; w >>= 1; shift++; } if (h > 1) { idx |= (y & 1u) << shift; y >>= 1; h >>= 1; shift++; } } return idx; }
-static void oldChain(u32 *l, u32 w, u32 h, u32 *sw) {
-    u32 off = 0;
-    for (;;) {
-        for (u32 y = 0; y < h; y++) for (u32 x = 0; x < w; x++) sw[off + oldIndex(x, y, w, h)] = l[y * w + x];
-        off += w * h; if (w == 1 && h == 1) return;
-        const u32 nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
-        for (u32 y = 0; y < nh; y++) for (u32 x = 0; x < nw; x++) {
-            u32 o = 0;
-            for (int s = 0; s < 32; s += 8) {
-                u32 q; const u32 *p = l;
-                if (w > 1 && h > 1) q = ((p[2*y*w+2*x] >> s & 255) + (p[2*y*w+2*x+1] >> s & 255) + (p[(2*y+1)*w+2*x] >> s & 255) + (p[(2*y+1)*w+2*x+1] >> s & 255)) >> 2;
-                else { const u32 i = y * nw + x; q = ((p[2*i] >> s & 255) + (p[2*i+1] >> s & 255)) >> 1; }
-                o |= q << s;
-            }
-            l[y * nw + x] = o;
-        }
-        w = nw; h = nh;
-    }
-}
 int main(int argc, char **argv) {
     const int runs = atoi(argv[1]); long bad = 0, blocks = 0; int taken = 0; srand(5);
     for (int r = 0; r < runs; r++) {
-        const u32 w = 8u << rand() % 6, h = 8u << rand() % 6; unsigned lv; const u32 all = chain_texels(w, h, &lv);
+        const u32 w = 8u << rand() % 6, h = 8u << rand() % 6; const unsigned lv = chain_levels(w, h);
         const int kind = r % 3;  // 0: 4 bits, 1: 8 bits, 2: compressed
-        const unsigned some = 1 + rand() % lv; ramSize = kind == 2 ? chain_dxt_bytes(w, h, some, 1) : w * h >> (kind == 0);
+        const unsigned some = 1 + rand() % lv; const GXTextureFormat F = kind == 0 ? GX_TF_I4 : kind == 1 ? GX_TF_I8 : GX_TF_CMPR;
+        ramSize = 0; for (unsigned l = 0; l < some; l++) ramSize += tex_image_bytes(F, w >> l ? w >> l : 1, h >> l ? h >> l : 1);
+        if (kind == 2 && ramSize != chain_dxt_bytes(w, h, some, 1)) return printf("sizes differ\n"), 1;
         ram = malloc(ramSize); for (u32 i = 0; i < ramSize; i++) ram[i] = rand() >> 7;
         if (kind == 2) for (u32 i = 0; i < ramSize; i += 8) {
             if (rand() % 9 == 0) { ram[i + 2] = ram[i]; ram[i + 3] = ram[i + 1]; }
             if (r % 2 && (ram[i] << 8 | ram[i + 1]) <= (ram[i + 2] << 8 | ram[i + 3])) for (int k = 4; k < 8; k++) ram[i + k] &= ~(ram[i + k] >> 1 & 0x55);  // no clear ones
         }
-        u32 *row = malloc(w * h * 4), *a = malloc(all * 4), *b = malloc(all * 4);
-        if (tex_decode(kind == 0 ? GX_TF_I4 : kind == 1 ? GX_TF_I8 : GX_TF_CMPR, 0, w, h, row)) return printf("no decoding\n"), 1;
+        u32 *row = malloc(w * h * 4); static u8 few[8192];
+        if (tex_decode(F, 0, w, h, row)) return printf("no decoding\n"), 1;
         if (kind < 2) {
-            u8 *t = malloc(w * h), *o = malloc((all + 3) & ~3u); chain_bright(ram, kind == 0, w, h, t); chain_make8(t, w, h, o); oldChain(row, w, h, a);
-            for (u32 i = 0; i < all; i++) bad += a[i] != o[i] * 0x01010101u;
-            free(t); free(o);
+            const u32 all = chain_texels(w, h, some); u8 *t = malloc(w * h), *o = malloc((all + 3) & ~3u), *q = o; u32 at = 0, lw = w, lh = h; u32 *want = malloc(w * h * 4);
+            for (unsigned l = 0; l < some; l++) {
+                tex_decode(F, at, lw, lh, want); chain_bright_level(ram + at, kind == 0, lw, lh, t, few); chain_put8(t, lw, lh, q);
+                for (u32 y = 0; y < lh; y++) for (u32 x = 0; x < lw; x++) bad += want[y * lw + x] != q[oldIndex(x, y, lw, lh)] * 0x01010101u;
+                q += lw * lh; at += tex_image_bytes(F, lw, lh); lw = lw > 1 ? lw / 2 : 1; lh = lh > 1 ? lh / 2 : 1;
+            }
+            bad += q != o + all; free(t); free(o); free(want);
         } else {
             u32 *be = malloc(ramSize); for (u32 i = 0; i < ramSize / 4; i++) be[i] = mem_read32(i * 4);
             u32 *mine = malloc(w * h * 4); chain_cmpr((u8 *)be, w, h, mine); for (u32 i = 0; i < w * h; i++) bad += mine[i] != row[i];
@@ -77,9 +64,23 @@ int main(int argc, char **argv) {
             }
             free(be); free(mine);
         }
-        // the general way
-        memcpy(b, row, 0); { u32 *t = malloc(w * h * 4), *q = malloc(w * h * 4); for (u32 i = 0; i < w * h; i++) t[i] = q[i] = (u32)rand() * 2654435761u; oldChain(t, w, h, a); chain_make32(q, w, h, b); for (u32 i = 0; i < all; i++) bad += a[i] != b[i]; free(t); free(q); }
-        free(row); free(a); free(b); free(ram);
+        // four bytes a texel
+        { const u32 lw = w >> rand() % 4, lh = h >> rand() % 4; u32 *q = malloc(w * h * 4), *b = malloc(w * h * 4); for (u32 i = 0; i < lw * lh; i++) q[i] = (u32)rand() * 2654435761u;
+          chain_put32(q, lw, lh, b); for (u32 y = 0; y < lh; y++) for (u32 x = 0; x < lw; x++) bad += b[oldIndex(x, y, lw, lh)] != q[y * lw + x]; free(q); free(b); }
+        // a level 1 that is level 0 shrunk is not taken for a painted one, one that is lighter is
+        if (w > 8 && h > 8) for (int lighter = 0; lighter < 2; lighter++) {
+            const unsigned ch = r & 1 ? 4 : 1; u8 *a = malloc(w * h * ch), *b = malloc(w * h * ch / 4); u32 s0[4] = {0}, s1[4] = {0};
+            for (u32 i = 0; i < w * h * ch; i++) a[i] = rand() % 200;
+            for (u32 y = 0; y < h / 2; y++) for (u32 x = 0; x < w / 2; x++) for (unsigned c = 0; c < ch; c++) { const u8 *p = a + (2 * y * w + 2 * x) * ch + c; b[(y * w / 2 + x) * ch + c] = (p[0] + p[ch] + p[w * ch] + p[(w + 1) * ch]) / 4 + lighter * (c == 0) * 20; }
+            chain_sum(a, ch, w, h, 1, s0); chain_sum(b, ch, w / 2, h / 2, 0, s1);
+            bad += chain_moved(s0, s1, ch, (w / 2 < 16 ? w / 2 : 16) * (h / 2 < 16 ? h / 2 : 16)) != lighter; free(a); free(b);
+            if (w >= 16 && h >= 16) {   // the same, compressed: squares of 8x8 of one colour
+                u32 *z = malloc(w * h / 2 + w * h / 8); u32 n = 0; for (u32 y = 0; y < h / 8; y++) for (u32 x = 0; x < w / 8; x++) for (int k = 0; k < 4; k++, n += 2) { z[n] = ((x / 2 * 3 + y / 2 * 5) % 24) * 0x08210000u; z[n + 1] = 0; }
+                for (u32 y = 0; y < h / 16; y++) for (u32 x = 0; x < w / 16; x++) for (int k = 0; k < 4; k++, n += 2) { z[n] = ((x * 3 + y * 5) % 24 + lighter * 3) * 0x08210000u; z[n + 1] = 0; }
+                bad += chain_cmpr_painted((u8 *)z, w, h) != lighter; free(z);
+            }
+        }
+        free(row); free(ram);
     }
     printf("%d textures, %d of them kept compressed with %ld blocks, %ld wrong: %s\n", runs, taken, blocks, bad, bad || !taken ? "FAIL" : "PASS"); return bad || !taken;
 }

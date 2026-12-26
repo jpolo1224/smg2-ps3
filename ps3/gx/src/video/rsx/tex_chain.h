@@ -27,15 +27,16 @@ static void chain_place(u32 n, u32 w, u32 h, u32 *x, u32 *y)
     }
     *x = px; *y = py;
 }
-static u32 chain_texels(u32 w, u32 h, unsigned *levels)
+static unsigned chain_levels(u32 w, u32 h)
 {
-    u32 total = 0; unsigned n = 0;
-    for (;;) {
-        total += w * h; n++;
-        if (w == 1 && h == 1) break;
-        w = w > 1 ? w >> 1 : 1; h = h > 1 ? h >> 1 : 1;
-    }
-    *levels = n;
+    unsigned n = 1;
+    while (w > 1 || h > 1) { w >>= 1; h >>= 1; n++; }
+    return n;
+}
+static u32 chain_texels(u32 w, u32 h, unsigned levels)
+{
+    u32 total = 0;
+    while (levels--) { total += w * h; w = w > 1 ? w >> 1 : 1; h = h > 1 ? h >> 1 : 1; }
     return total;
 }
 
@@ -72,57 +73,8 @@ static void chain_put8(const u8 *in, u32 w, u32 h, u8 *out)
     }
 }
 
-/* Half as large in both directions, in place; along one when the other is 1. */
-static void chain_halve32(u32 *t, u32 w, u32 h)
-{
-    const u32 M = 0x00FF00FFu; u32 *out = t, x, y;
-    if (w > 1 && h > 1) {
-        for (y = 0; y < h; y += 2) {
-            const u32 *a = t + y * w, *b = a + w;
-            for (x = 0; x < w; x += 2, a += 2, b += 2) {
-                const u32 lo = (a[0] & M) + (a[1] & M) + (b[0] & M) + (b[1] & M);
-                const u32 hi = (a[0] >> 8 & M) + (a[1] >> 8 & M) + (b[0] >> 8 & M) + (b[1] >> 8 & M);
-                *out++ = (lo >> 2 & M) | (hi >> 2 & M) << 8;
-            }
-        }
-    } else for (x = 0; x < w * h; x += 2) {
-        const u32 a = t[x], b = t[x + 1];
-        *out++ = (((a & M) + (b & M)) >> 1 & M) | (((a >> 8 & M) + (b >> 8 & M)) >> 1 & M) << 8;
-    }
-}
-static void chain_halve8(u8 *t, u32 w, u32 h)
-{
-    u8 *out = t; u32 x, y;
-    if (w > 1 && h > 1) {
-        for (y = 0; y < h; y += 2) {
-            const u8 *a = t + y * w, *b = a + w;
-            for (x = 0; x < w; x += 2) *out++ = (u8)((a[x] + a[x + 1] + b[x] + b[x + 1]) >> 2);
-        }
-    } else for (x = 0; x < w * h; x += 2) *out++ = (u8)((t[x] + t[x + 1]) >> 1);
-}
-
-/* All levels, the largest first; `t` is used up. */
-static void chain_make32(u32 *t, u32 w, u32 h, u32 *out)
-{
-    for (;;) {
-        chain_put32(t, w, h, out); out += w * h;
-        if (w == 1 && h == 1) return;
-        chain_halve32(t, w, h);
-        w = w > 1 ? w >> 1 : 1; h = h > 1 ? h >> 1 : 1;
-    }
-}
-static void chain_make8(u8 *t, u32 w, u32 h, u8 *out)
-{
-    for (;;) {
-        chain_put8(t, w, h, out); out += w * h;
-        if (w == 1 && h == 1) return;
-        chain_halve8(t, w, h);
-        w = w > 1 ? w >> 1 : 1; h = h > 1 ? h >> 1 : 1;
-    }
-}
-
 /* Brightness only, 4 or 8 bits (GX formats 0 and 1), to one byte a texel in
- * rows. Sizes are multiples of 8x8. */
+ * rows. Sizes are multiples of the format's 8x8 or 8x4. */
 static void chain_bright(const u8 *in, int four, u32 w, u32 h, u8 *out)
 {
     u32 x, y, k, i;
@@ -133,6 +85,38 @@ static void chain_bright(const u8 *in, int four, u32 w, u32 h, u8 *out)
         for (y = 0; y < h; y += 4) for (x = 0; x < w; x += 8)
             for (k = 0; k < 4; k++, in += 8) memcpy(out + (y + k) * w + x, in, 8);
     }
+}
+
+/* The same for a level of any size; `tmp` has room for 1024x8. */
+static void chain_bright_level(const u8 *in, int four, u32 w, u32 h, u8 *out, u8 *tmp)
+{
+    const u32 W = (w + 7) & ~7u, H = four ? (h + 7) & ~7u : (h + 3) & ~3u; u32 y;
+    if (W == w && H == h) { chain_bright(in, four, w, h, out); return; }
+    if (W * H > 8192u) return;                      /* cannot be: one side is below 8 */
+    chain_bright(in, four, W, H, tmp);
+    for (y = 0; y < h; y++) memcpy(out + y * w, tmp + y * W, w);
+}
+
+/* Artists paint smaller levels of their own: lava that glows further away. How
+ * far a level 1 has moved from level 0 is asked here, in 256ths a channel; the
+ * four channels of a texel, or one. Both lie in rows. */
+static void chain_sum(const u8 *t, unsigned channels, u32 w, u32 h, int whole, u32 *sum)
+{
+    /* sixteen places each way: squares of 2x2 of level 0 and one texel of level 1 */
+    const u32 lw = whole ? w >> 1 : w, lh = whole ? h >> 1 : h, nx = lw < 16 ? lw : 16, ny = lh < 16 ? lh : 16; u32 x, y; unsigned c;
+    for (y = 0; y < ny; y++) for (x = 0; x < nx; x++) {
+        const u32 X = x * lw / nx, Y = y * lh / ny;
+        for (c = 0; c < channels; c++) {
+            if (whole) { const u8 *p = t + (2 * Y * w + 2 * X) * channels + c; sum[c] += p[0] + p[channels] + p[w * channels] + p[(w + 1) * channels]; }
+            else sum[c] += 4u * t[(Y * w + X) * channels + c];
+        }
+    }
+}
+static int chain_moved(const u32 *a, const u32 *b, unsigned channels, u32 places)
+{
+    unsigned c;
+    for (c = 0; c < channels; c++) if ((a[c] > b[c] ? a[c] - b[c] : b[c] - a[c]) > 4u * 6u * places) return 1;
+    return 0;
 }
 
 /* The game's compressed textures (CMPR) are the RSX's DXT1 with the bytes and
@@ -191,5 +175,21 @@ static void chain_cmpr(const u8 *in, u32 w, u32 h, u32 *out)
         }
         for (i = 0; i < 4; i++, o += w, v <<= 8) { o[0] = c[v >> 30]; o[1] = c[v >> 28 & 3u]; o[2] = c[v >> 26 & 3u]; o[3] = c[v >> 24 & 3u]; }
     }
+}
+/* Whether level 1 of a compressed one was painted (chain_sum): a square of 8x8
+ * of it, against the four it stands for, at sixteen places at most. */
+static int chain_cmpr_painted(const u8 *in, u32 w, u32 h)
+{
+    const u32 sw = w >> 3, lw = w >> 4, lh = h >> 4, nx = lw < 4 ? lw : 4, ny = lh < 4 ? lh : 4; u32 x, y, k, i, c, a[4] = {0}, b[4] = {0}, px[64];
+    const u8 *one = in + w * h / 2u;
+    if (!lw || !lh) return 0;
+    for (y = 0; y < ny; y++) for (x = 0; x < nx; x++) {
+        const u32 X = x * lw / nx, Y = y * lh / ny;
+        for (k = 0; k < 5; k++) {
+            chain_cmpr(k == 4 ? one + (Y * lw + X) * 32u : in + ((2 * Y + (k >> 1)) * sw + 2 * X + (k & 1u)) * 32u, 8, 8, px);
+            for (i = 0; i < 64; i++) for (c = 0; c < 4; c++) { const u32 v = px[i] >> 8 * c & 255u; if (k == 4) b[c] += 4u * v; else a[c] += v; }
+        }
+    }
+    return chain_moved(a, b, 4, nx * ny * 64u);
 }
 #endif

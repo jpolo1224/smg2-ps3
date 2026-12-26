@@ -127,6 +127,7 @@ typedef struct {
     u32  *pixels;               /* CPU view, for the debug thumbnails */
     u8    mips;                 /* uploaded mip levels (1 = no chain)  */
     u8    kept;                 /* TEX_FULL and so on: how it is stored */
+    u8    painted;              /* its smaller levels show something else */
     u32   chash;                /* sampled content hash of the guest bytes */
     u32   hash_frame;           /* frame last bound (eviction age) */
     u32   clean_seq;            /* dirty_seq() at which the bytes were last
@@ -143,7 +144,8 @@ typedef struct {
 } TexEntry;
 
 /* Four bytes a texel; one, for those with brightness only; or the game's own
- * compressed blocks (tex_chain.h). The last two lie in the RSX's own order. */
+ * compressed blocks (tex_chain.h). With a pitch of 0 it lies in the RSX's own
+ * order, as the last two always do. */
 enum { TEX_FULL, TEX_BRIGHT, TEX_DXT1 };
 
 /* A linear texture's pitch is a hardware field with an alignment requirement:
@@ -300,13 +302,13 @@ static int tex_decode_bands(unsigned fmt, u32 addr, u32 w, u32 y, u32 n, u8 *dst
 }
 #define TEX_ROWS 256u
 typedef struct {
-    u32 addr, wh, fmt, used, made;      /* made: the decode the hashes are of */
+    u32 addr, wh, fmt, used, made, since;      /* made: the decode the hashes are of */
     u32 bytes, n, bh, stamp;            /* bytes and lines of a row, rows     */
     u64 h[TEX_ROWS];
     u32 at[TEX_ROWS];                   /* stamp of the row's last change     */
 } TexRows;
 static TexRows s_rows[12];
-static struct { u32 full, bright, dxt, sheets, rows, worst, worst_wh, worst_fmt; u64 full_t, rows_t, sheet_t, worst_t; } s_texcost;
+static struct { u32 full, bright, dxt, painted, sheets, rows, worst, worst_wh, worst_fmt; u64 full_t, rows_t, sheet_t, worst_t; } s_texcost;
 static u64 tex_clock(void) { u64 t; do __asm__ volatile("mftb %0" : "=r"(t)); while (!(t & 0xFFFFFFFFu)); return t; }
 
 static TexRows *rows_find(u32 addr, u32 w, u32 h, u32 fmt)
@@ -329,7 +331,7 @@ static void rows_want(const TexEntry *e)
         return;
     for (i = 1; i < 12u; i++) if (!s_rows[i].n || (r->n && s_rows[i].used < r->used)) r = &s_rows[i];
     memset(r, 0, sizeof *r);
-    r->addr = e->addr; r->wh = (u32)e->width << 16 | e->height; r->fmt = e->fmt; r->used = s_tex_frame;
+    r->addr = e->addr; r->wh = (u32)e->width << 16 | e->height; r->fmt = e->fmt; r->used = r->since = s_tex_frame;
     r->bh = bh; r->n = e->height / bh;
     r->bytes = tex_image_bytes((GXTextureFormat)e->fmt, e->width, bh);
 }
@@ -362,7 +364,7 @@ static int rows_update(TexEntry *e)
     const u32 seq = dirty_seq();
     u32 i, k, x, changed = 0;
     BPTexture t;
-    if (!r || r->made != e->made || e->mips > 1 || e->kept != TEX_FULL || !e->pixels) return 0;
+    if (!r || r->made != e->made || !e->pitch || !e->pixels) return 0;
     for (i = 0; i < r->n; i++) {
         differs[i] = 0;
         if (!e->stale && !dirty_since(r->addr + i * r->bytes, r->bytes, e->clean_seq)) continue;
@@ -392,8 +394,8 @@ static int rows_update(TexEntry *e)
 /* What textures cost since the last time this was asked. */
 void gx_render_texture_cost(char *out, unsigned n)
 {
-    snprintf(out, n, "%u decoded (%.1f ms; %u in one byte a texel, %u left compressed), %u rows (%.1f ms), %u tile sheets (%.1f ms); most: %08x %ux%u format %u (%.1f ms)",
-             (unsigned)s_texcost.full, (double)s_texcost.full_t / 79800.0, (unsigned)s_texcost.bright, (unsigned)s_texcost.dxt, (unsigned)s_texcost.rows, (double)s_texcost.rows_t / 79800.0,
+    snprintf(out, n, "%u decoded (%.1f ms; %u in one byte a texel, %u left compressed, %u with smaller levels painted), %u rows (%.1f ms), %u tile sheets (%.1f ms); most: %08x %ux%u format %u (%.1f ms)",
+             (unsigned)s_texcost.full, (double)s_texcost.full_t / 79800.0, (unsigned)s_texcost.bright, (unsigned)s_texcost.dxt, (unsigned)s_texcost.painted, (unsigned)s_texcost.rows, (double)s_texcost.rows_t / 79800.0,
              (unsigned)s_texcost.sheets, (double)s_texcost.sheet_t / 79800.0, (unsigned)s_texcost.worst, (unsigned)(s_texcost.worst_wh >> 16),
              (unsigned)(s_texcost.worst_wh & 0xFFFFu), (unsigned)s_texcost.worst_fmt, (double)s_texcost.worst_t / 79800.0);
     memset(&s_texcost, 0, sizeof s_texcost);
@@ -437,41 +439,93 @@ static u32 tex_palette_hash(const BPTexture *t, const BPState *bp)
     return h;
 }
 
-/* An image that can be kept small: made at once, all levels, into graphics
- * memory. 0 when it is none of those (or there is no room): the general way. */
-static u32 *tex_compact(const BPTexture *t, TexEntry *e)
+/* Whether an image lies in the RSX's own order, where the sampler repeats it by
+ * itself (tev_program.c) and reads it quickest: known before it is made, since
+ * its pixel program depends on it. Not one that changes a few rows at a time;
+ * one that begins to do so in this picture is still made as its program was. */
+static int tex_native(const BPTexture *t)
 {
     const u32 w = t->width, h = t->height;
-    const int mip = ((t->mode0 >> 5) & 3u) != 0;
-    unsigned levels; u32 all, *to = NULL;
-    const u8 *in;
-    if (w < 8 || h < 8 || (w & (w - 1)) || (h & (h - 1))) return NULL;
-    if (t->format != GX_TF_I4 && t->format != GX_TF_I8 && t->format != GX_TF_CMPR) return NULL;
-    if (rows_find(t->address, w, h, t->format)) return NULL;     /* one that changes a few rows at a time */
-    in = (const u8 *)mem_ptr(t->address);
-    if (!in || ((uintptr_t)in & 31u)) return NULL;
-    all = chain_texels(w, h, &levels);
-    if (t->format == GX_TF_CMPR) {
-        const unsigned last = (((t->mode1 >> 8) & 255u) + 15u) >> 4;      /* the smallest the game lets itself use */
-        if (!mip) levels = 1; else if (levels > last + 1u) levels = last + 1u;
-        if (mem_valid_span(t->address) < chain_dxt_bytes(w, h, levels, 1) || chain_dxt_clear(in, w, h)) return NULL;
+    const TexRows *r;
+    if (w < 8 || h < 8 || w > 1024 || h > 1024 || (w & (w - 1)) || (h & (h - 1))) return 0;
+    r = rows_find(t->address, w, h, t->format);
+    return !r || r->since == s_tex_frame;
+}
+/* The palette of a texture: TLUT register, bits 0..9 its place in 32-byte
+ * units, bits 10..11 its format (0 IA8, 1 RGB565, 2 RGB5A3). C4 has 16
+ * entries, C8 256, C14X2 16384. */
+static const u16 *tex_palette(const BPTexture *t, const BPState *bp, unsigned *n, unsigned *fmt)
+{
+    const unsigned avail = (unsigned)(sizeof bp->tlut_mem / sizeof bp->tlut_mem[0]);
+    unsigned off = (t->tlut & 0x3FFu) << 4;
+    *fmt = (t->tlut >> 10) & 3u;
+    *n = t->format == GX_TF_C4 ? 16u : t->format == GX_TF_C8 ? 256u : 16384u;
+    if (off >= avail) off = 0;
+    if (*n > avail - off) *n = avail - off;
+    return bp->tlut_mem + off;
+}
+/* An image in the RSX's own order with the game's own smaller levels, as many as
+ * it lets itself use, straight into graphics memory. NULL when there is no room
+ * for it: then it is made in rows, without them. */
+static u32 *tex_make_native(const BPTexture *t, const BPState *bp, TexEntry *e)
+{
+    static u8 few[8192];
+    const GXTextureFormat f = (GXTextureFormat)t->format;
+    const u32 span = mem_valid_span(t->address);
+    const u8 *in = (const u8 *)mem_ptr(t->address);
+    const int bright = (f == GX_TF_I4 || f == GX_TF_I8) && in && !((uintptr_t)in & 3u);
+    u32 w = t->width, h = t->height, at = 0, n, y, size, *to, was[4] = {0}, is[4] = {0};
+    unsigned levels = 1, l;
+    u8 *tight, *out;
+
+    if (!tex_native(t)) return NULL;
+    if ((t->mode0 >> 5) & 3u) {
+        const unsigned all = chain_levels(w, h), last = (((t->mode1 >> 8) & 255u) + 15u) >> 4;
+        levels = last + 1u < all ? last + 1u : all;
+        for (l = 0; l < levels; l++) {
+            at += tex_image_bytes(f, w >> l ? w >> l : 1, h >> l ? h >> l : 1);
+            if (at > span) { levels = l ? l : 1; break; }
+        }
+    }
+    e->painted = 0;
+    if (f == GX_TF_CMPR && in && !((uintptr_t)in & 3u) && span >= w * h / 2u && !chain_dxt_clear(in, w, h)) {
         to = (u32 *)tex_memalign(128, chain_dxt_bytes(w, h, levels, 0));
         if (!to) return NULL;
         chain_dxt(in, w, h, levels, to);
+        if (levels > 1) e->painted = (u8)chain_cmpr_painted(in, w, h);
         e->kept = TEX_DXT1; s_texcost.dxt++;
     } else {
-        u8 *tight;
-        if (!mip) { levels = 1; all = w * h; }
-        if (mem_valid_span(t->address) < (w * h >> (t->format == GX_TF_I4)) || !(tight = (u8 *)malloc(w * h))) return NULL;
-        to = (u32 *)tex_memalign(128, (all + 3u) & ~3u);
+        size = chain_texels(w, h, levels) * (bright ? 1u : 4u);
+        tight = (u8 *)malloc(w * h * (bright ? 1u : 4u));
+        to = tight ? (u32 *)tex_memalign(128, (size + 3u) & ~3u) : NULL;
         if (!to) { free(tight); return NULL; }
-        chain_bright(in, t->format == GX_TF_I4, w, h, tight);
-        if (mip) chain_make8(tight, w, h, (u8 *)to); else chain_put8(tight, w, h, (u8 *)to);
+        for (l = 0, at = 0, out = (u8 *)to; l < levels; l++) {
+            if (bright) {
+                if (at + tex_image_bytes(f, w, h) > span) memset(tight, 0, w * h);
+                else chain_bright_level(in + at, f == GX_TF_I4, w, h, tight, few);
+                chain_put8(tight, w, h, out); out += w * h;
+            } else {
+                int rc;
+                if (tex_paletted(f)) {
+                    unsigned pn, pf; const u16 *pal = tex_palette(t, bp, &pn, &pf);
+                    rc = tex_decode_paletted(f, t->address + at, w, h, (u32 *)tight, pal, pn, pf);
+                } else rc = tex_decode(f, t->address + at, w, h, (u32 *)tight);
+                if (rc != 0) { free(tight); rsxFree(to); return NULL; }
+                chain_put32((const u32 *)tight, w, h, (u32 *)out); out += w * h * 4u;
+            }
+            if (levels > 1 && l < 2) chain_sum(tight, bright ? 1 : 4, w, h, !l, l ? is : was);
+            at += tex_image_bytes(f, w, h);
+            w = w > 1 ? w >> 1 : 1; h = h > 1 ? h >> 1 : 1;
+        }
         free(tight);
-        e->kept = TEX_BRIGHT; s_texcost.bright++;
+        if (levels > 1) {
+            n = t->width / 2u < 16u ? t->width / 2u : 16u; y = t->height / 2u < 16u ? t->height / 2u : 16u;
+            e->painted = (u8)chain_moved(was, is, bright ? 1 : 4, n * y);
+        }
+        e->kept = bright ? TEX_BRIGHT : TEX_FULL; s_texcost.bright += bright;
     }
     if (rsxAddressToOffset(to, &e->offset) != 0) { rsxFree(to); e->kept = TEX_FULL; return NULL; }
-    e->mips = (u8)levels;
+    e->mips = (u8)levels; s_texcost.painted += e->painted;
     return to;
 }
 
@@ -583,99 +637,25 @@ static TexEntry *texcache_get(const BPTexture *t, const BPState *bp)
             u32 seq0 = dirty_seq();     /* before the decode reads guest RAM */
             const u64 cost0 = tex_clock();
             u32 pitch = tex_pitch_for(t->width);
-            u32 *pixels, *tight;
-            e->kept = TEX_FULL;
-            pixels = tex_compact(t, e);
-            if (pixels) { pitch = 0; goto made; }
-            /* An image the game never minifies has no use for a chain, and a
-             * strip of values must be read exactly: both stay in plain order. */
-            const int chain = t->width > 4 && t->height > 4 && ((t->mode0 >> 5) & 3u) != 0 &&
-                !rows_find(t->address, t->width, t->height, t->format) &&
-                (t->width & (t->width - 1)) == 0 &&
-                (t->height & (t->height - 1)) == 0 &&
-                t->width <= 1024 && t->height <= 1024;
-            pixels = (u32 *)tex_memalign(128, pitch * t->height);
-            if (!pixels)
-                return NULL;
-            /* Smaller levels are made from the whole image in main memory. With
-             * no chain, or no room for it, a few lines at a time go straight to
-             * their place: a missing smaller level is better than no image. */
-            tight = chain ? (u32 *)malloc((size_t)t->width * t->height * 4u) : NULL;
-            if (chain && !tight) {
-                static unsigned said;
-                if (said++ < 20) LOG_WARN(LOG_CORE, "no main memory for the smaller levels of a texture of %ux%u, format %u", t->width, t->height, t->format);
+            u32 *pixels;
+            e->kept = TEX_FULL; e->painted = 0;
+            pixels = tex_make_native(t, bp, e);
+            if (pixels) pitch = 0;
+            else {
+                /* in rows, a few lines at a time straight to their place */
+                int drc;
+                pixels = (u32 *)tex_memalign(128, pitch * t->height);
+                if (!pixels) return NULL;
+                if (tex_paletted(t->format)) {
+                    unsigned pn, pf; const u16 *pal = tex_palette(t, bp, &pn, &pf);
+                    drc = tex_decode_bands(t->format, t->address, t->width, 0, t->height, (u8 *)pixels, pitch, 0, pal, pn, pf);
+                } else
+                    drc = tex_decode_bands(t->format, t->address, t->width, 0, t->height, (u8 *)pixels, pitch, 0, NULL, 0, 0);
+                /* Let go at once when it cannot be: the entry is not marked as
+                 * holding anything, so every draw would come here again. */
+                if (drc != 0 || rsxAddressToOffset(pixels, &e->offset) != 0) { rsxFree(pixels); return NULL; }
+                e->mips = 1;
             }
-            int drc;
-            if (t->format == GX_TF_C4 || t->format == GX_TF_C8 ||
-                t->format == GX_TF_C14X2) {
-                /* TLUT register: bits 0..9 are the palette's TMEM offset in
-                 * 32-byte units, bits 10..11 its format (0 IA8, 1 RGB565,
-                 * 2 RGB5A3). C4 has 16 entries, C8 256, C14X2 16384. */
-                unsigned poff = (t->tlut & 0x3FFu) << 4;   /* in 16-bit units */
-                unsigned pfmt = (t->tlut >> 10) & 3u;
-                unsigned pn   = (t->format == GX_TF_C4)  ? 16u
-                              : (t->format == GX_TF_C8)  ? 256u : 16384u;
-                unsigned avail = (unsigned)(sizeof bp->tlut_mem /
-                                            sizeof bp->tlut_mem[0]);
-                if (poff >= avail) poff = 0;
-                if (pn > avail - poff) pn = avail - poff;
-                {   /* what a picture with a palette was made from */
-                    static unsigned said;
-                    extern u32 g_tlut_last[4];
-                    if (said < 60) { said++; LOG_INFO(LOG_CORE, "palette: picture %08x %ux%u format %u, slot %08x: %04x %04x %04x %04x; the last one loaded: from %08x, 64 %06x 65 %06x, first %04x",
-                        t->address, t->width, t->height, t->format, t->tlut, bp->tlut_mem[poff], bp->tlut_mem[poff + 1], bp->tlut_mem[poff + 2], bp->tlut_mem[poff + 3],
-                        g_tlut_last[0], g_tlut_last[1], g_tlut_last[2], g_tlut_last[3]); }
-                }
-                drc = tight ? tex_decode_paletted((GXTextureFormat)t->format,
-                                          t->address, t->width, t->height,
-                                          tight, bp->tlut_mem + poff, pn, pfmt)
-                            : tex_decode_bands(t->format, t->address, t->width, 0, t->height,
-                                          (u8 *)pixels, pitch, 0, bp->tlut_mem + poff, pn, pfmt);
-            } else if (!tight) {
-                drc = tex_decode_bands(t->format, t->address, t->width, 0, t->height, (u8 *)pixels, pitch, 0, NULL, 0, 0);
-            } else {
-                drc = tex_decode((GXTextureFormat)t->format, t->address,
-                                 t->width, t->height, tight);
-            }
-            if (drc != 0) {
-                /* The leak was NOT bounded: the slot is never marked valid,
-                 * so the next draw binding this same texture arrives here and
-                 * allocates again -- video memory bled at DRAW RATE for every
-                 * paletted or unmodelled format, and PSL1GHT's first-fit
-                 * allocator then walks a free list that grows without limit
-                 * (measured: 9 -> 2,755 nodes, 1 -> 2,755 steps per alloc).
-                 * That is the progressive slowdown. */
-                free(tight);
-                rsxFree(pixels);
-                return NULL;
-            }
-            e->mips = 1;
-            /* Power-of-two textures get a swizzled mip chain, generated by box
-             * filter from level 0 (RSX LINEAR textures cannot carry mips, so
-             * the chain is swizzled). A generated chain is visually equivalent
-             * to the game's own mip data and needs no per-format walking. */
-            if (tight) {
-                unsigned nlev;
-                const u32 total = chain_texels(t->width, t->height, &nlev);
-                u32 *sw = (u32 *)rsxMemalign(128, total * 4u);
-                if (sw && rsxAddressToOffset(sw, &e->offset) == 0) {
-                    chain_make32(tight, t->width, t->height, sw);
-                    rsxFree(pixels);
-                    pixels = sw; sw = NULL;
-                    e->mips = (u8)nlev;
-                    pitch = 0;
-                } else {                /* no room for it: the largest alone, in rows */
-                    unsigned row;
-                    for (row = 0; row < t->height; row++)
-                        memcpy((u8 *)pixels + (size_t)row * pitch, tight + (size_t)row * t->width, (size_t)t->width * 4u);
-                }
-                if (sw) rsxFree(sw);
-            }
-            free(tight);
-            if (e->mips <= 1 &&
-                rsxAddressToOffset(pixels, &e->offset) != 0)
-                return NULL;
-        made:
             e->pitch = pitch;
             /* The RSX texture cache does not watch memory: without an
              * invalidate, the samplers keep serving whatever they cached
@@ -735,7 +715,7 @@ void gx_render_debug_textures(u32 *fb, int pitch_words, int y0, int thumb,
     for (i = 0; i < TEXCACHE_SLOTS && drawn < count; i++) {
         TexEntry *e = &s_texcache[i];
         int x, y;
-        if (!e->valid || !e->pixels || e->kept != TEX_FULL) continue;
+        if (!e->valid || !e->pixels || !e->pitch) continue;
         for (y = 0; y < thumb; y++) {
             for (x = 0; x < thumb; x++) {
                 u32 sx = (u32)x * e->width  / (u32)thumb;
@@ -1445,10 +1425,22 @@ static void tex_bind_remember(unsigned unit, const gcmTexture *gt, u8 mips, cons
 }
 
 static void tex_apply_sampler(gcmContextData *c, unsigned unit,
-                              const BPTexture *t, unsigned mips)
+                              const BPTexture *t, unsigned mips, int painted)
 {
-    rsxTextureControl(c, (u8)unit, GCM_TRUE, 0 << 8,
-                      (mips ? mips : 12u) << 8, 0);
+    /* Where the smaller levels begin and end is the game's to say: mode0 bits
+     * 9..16 move it, in 32nds of a level, and mode1 holds the first and last,
+     * in 16ths; the RSX counts in 256ths. One whose smaller levels show
+     * something else was drawn for the size of the Wii's picture, so with more
+     * lines it has to change over at the same distance. */
+    int shift = 0;
+    if (mips > 1) {
+        u32 last = ((t->mode1 >> 8) & 255u) << 4;
+        if (last > (mips - 1u) << 8) last = (mips - 1u) << 8;
+        shift = (int)(signed char)((t->mode0 >> 9) & 255u) * 8;
+        if (painted) shift += g_rsx.height >= 1000 ? 318 : g_rsx.height >= 700 ? 169 : 0;
+        rsxTextureControl(c, (u8)unit, GCM_TRUE, (u16)((t->mode1 & 255u) << 4), (u16)last, 0);
+    } else
+        rsxTextureControl(c, (u8)unit, GCM_TRUE, 0 << 8, (mips ? mips : 12u) << 8, 0);
     /* GX's filter fields, rather than linear unconditionally. A title that
      * asks for point sampling is usually asking because the art depends on it
      * -- a pixel-aligned UI element or a palette strip read as a lookup -- and
@@ -1475,7 +1467,7 @@ u64 g_draw_frame_base;
             if (g_tex_force_trilinear && mips > 1)
                 minf = GCM_TEXTURE_LINEAR_MIPMAP_LINEAR;
         }
-        rsxTextureFilter(c, (u8)unit, 0, minf,
+        rsxTextureFilter(c, (u8)unit, (u16)shift, minf,
                          ((t->mode0 >> 4) & 1u) ? GCM_TEXTURE_LINEAR
                                                 : GCM_TEXTURE_NEAREST,
                          GCM_TEXTURE_CONVOLUTION_QUINCUNX);
@@ -1584,7 +1576,7 @@ static void efb_surface_bind(gcmContextData *c, unsigned unit,
         return;
     tex_bind_remember(unit, &gt, 1, t);
     rsxLoadTexture(c, (u8)unit, &gt);
-    tex_apply_sampler(c, unit, t, 1);
+    tex_apply_sampler(c, unit, t, 1, 0);
     /* Same reasoning as the blit: a copy the same size as the framebuffer is
      * the title's own frame coming back; sample it point-exact or the
      * roundtrip blurs a little more every generation. */
@@ -1912,7 +1904,7 @@ static void texcache_bind(gcmContextData *c, unsigned unit, const BPTexture *t,
             tex_bind_remember(unit, &gt, 1, t);
             g_tex_loads++;
             rsxLoadTexture(c, (u8)unit, &gt);
-            tex_apply_sampler(c, unit, t, 1);
+            tex_apply_sampler(c, unit, t, 1, 0);
             return;
         }
     }
@@ -1928,7 +1920,7 @@ static void texcache_bind(gcmContextData *c, unsigned unit, const BPTexture *t,
 
     memset(&gt, 0, sizeof gt);
     gt.format    = GCM_TEXTURE_FORMAT_A8R8G8B8 |
-                   ((e->mips > 1) ? 0u : GCM_TEXTURE_FORMAT_LIN);
+                   (e->pitch ? GCM_TEXTURE_FORMAT_LIN : 0u);
     gt.mipmap    = (e->mips > 1) ? e->mips : 1;
     gt.dimension = GCM_TEXTURE_DIMS_2D;
     gt.cubemap   = GCM_FALSE;
@@ -2000,7 +1992,7 @@ static void texcache_bind(gcmContextData *c, unsigned unit, const BPTexture *t,
          * keeps a fine picture from shimmering. */
         const unsigned mf = (t->mode0 >> 5) & 7u;
         u32 most = hv.levels - 1u, minf = mf >= 4u ? GCM_TEXTURE_LINEAR : GCM_TEXTURE_NEAREST;
-        tex_apply_sampler(c, unit, t, hv.levels);
+        tex_apply_sampler(c, unit, t, hv.levels, 0);
         if (hv.levels > 1 && !(mf & 3u)) {
             if (most > hv.scale) most = hv.scale;
             if (most) minf = mf >= 4u ? GCM_TEXTURE_LINEAR_MIPMAP_LINEAR : GCM_TEXTURE_NEAREST_MIPMAP_NEAREST;
@@ -2014,10 +2006,10 @@ static void texcache_bind(gcmContextData *c, unsigned unit, const BPTexture *t,
     }
     if (t->width <= 4 || t->height <= 4) {
         /* a strip of values, looked up by number: never an average of them */
-        tex_apply_sampler(c, unit, t, 1);
+        tex_apply_sampler(c, unit, t, 1, 0);
         rsxTextureControl(c, (u8)unit, GCM_TRUE, 0, 0, 0);
     } else
-        tex_apply_sampler(c, unit, t, e->mips);
+        tex_apply_sampler(c, unit, t, e->mips, e->painted);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2984,7 +2976,7 @@ static void light_report(const GXState *g)
                 if (s_texcache[p].valid && s_texcache[p].addr == t->address && s_texcache[p].width == 64) e = &s_texcache[p];
             for (p = 0; p < 64; p += 2) m += (unsigned)snprintf(a + m, sizeof a - m, "%02x", (unsigned)(mem_read32(t->address + p / 8 * 32 + (p & 4)) >> (24 - 8 * (p & 3)) & 255u));
             LOG_INFO(LOG_CORE, "  strip %u mode=%08x/%08x mips=%u bytes %s", i, t->mode0, t->mode1, e ? (unsigned)e->mips : 0u, a);
-            for (p = 0, m = 0; e && p < 64; p += 2) m += (unsigned)snprintf(a + m, sizeof a - m, "%02x", (unsigned)(e->pixels[e->mips > 1 ? chain_index(p, 0, 64, 4) : p] >> 24));
+            for (p = 0, m = 0; e && p < 64; p += 2) m += (unsigned)snprintf(a + m, sizeof a - m, "%02x", (unsigned)(e->pixels[p] >> 24));
             LOG_INFO(LOG_CORE, "  strip %u ours %s", i, e ? a : "none");
         }
     }
@@ -4602,16 +4594,21 @@ extern u32 g_draw_info_idx; extern int g_draw_info_arm; extern u32 g_draw_info_m
          * those to luma (tev_program.c), so it is part of the program key. */
         extern unsigned g_tev_intensity_maps;
         unsigned im = 0, st2, n2 = bp_tev_stage_count(&g->bp);
-        if (g_gx_state_mask & GX_STATE_EFB_COPY)
+        const int copies = (g_gx_state_mask & GX_STATE_EFB_COPY) != 0;
             for (st2 = 0; st2 < n2 && st2 < BP_MAX_TEV_STAGES; st2++) {
                 const BPTevStage *ts = &g->bp.tev[st2];
                 const BPTexture *t;
-                EfbCopyTarget *ct;
+                EfbCopyTarget *ct = NULL;
                 unsigned m;
                 if (!ts->tex_enable) continue;
                 m = ts->tex_map & 7u;
                 t = &g->bp.tex[m];
-                ct = efb_copy_find(t->address, t->width, t->height, t->format);
+                if (copies) ct = efb_copy_find(t->address, t->width, t->height, t->format);
+                /* bits 16 on: the sampler repeats it by itself. Not what is in
+                 * rows: a copy, or a sheet that copies are put into (sheet_for) */
+                if (((t->mode0 & 3u) == 1u || (t->mode0 >> 2 & 3u) == 1u) && !ct && !(im >> (16u + m) & 1u) && tex_native(t) &&
+                    !(t->width >= 256 && t->height >= 64 && (t->format == GX_TF_RGB5A3 || t->format == GX_TF_RGB565 || t->format == GX_TF_IA8)))
+                    im |= 1u << (16u + m);
                 if (ct && ct->intensity && !ct->depth && ct->copy_fmt <= 3u) {
                     im |= 1u << m;
                     if (ct->copy_fmt >= 2u) im |= 1u << (8u + m);   /* IA: keeps alpha */
