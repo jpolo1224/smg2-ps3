@@ -47,7 +47,7 @@ extern uint32_t g_keep_used;
 void gx_render_texture_cost(char* out, unsigned n);
 extern uint64_t g_sg_count, g_sg_ticks[4];
 extern int g_light_report;
-extern int g_ftrace_arm; extern uint32_t g_ftrace_from, g_draw_skip_min, g_draw_skip_max, g_draw_info_idx, g_draw_info_minv, g_draw_info_tex; extern int g_draw_info_arm; int gx_render_dump_copy(unsigned index, void (*say)(const char*, ...));
+extern "C" void (*g_fp_say)(const char*, ...); extern int g_ftrace_arm; extern uint32_t g_ftrace_from, g_draw_skip_min, g_draw_skip_max, g_draw_info_idx, g_draw_info_minv, g_draw_info_tex; extern int g_draw_info_arm; int gx_render_dump_copy(unsigned index, void (*say)(const char*, ...));
 double rsx_display_hz(void);
 void log_init(void);
 // what the renderer asks of its surroundings
@@ -340,7 +340,7 @@ void housekeeping() {
     }
     {   // debug/trace.txt: one picture's shapes, the textures made by drawing and the game's memory are written to files next to it, and it is removed
         static int asks = -1; static uint64_t looked; struct stat st; static const char file[] = "/dev_hdd0/game/" PS3_ID "/USRDIR/debug/trace.txt";
-        if (asks < 0) asks = !stat("/dev_hdd0/game/" PS3_ID "/USRDIR/debug", &st);
+        if (asks < 0) { asks = !stat("/dev_hdd0/game/" PS3_ID "/USRDIR/debug", &st); if (asks) g_fp_say = ps3_log; }
         if (asks == 2 && !g_ftrace_arm) { asks = 1; for (unsigned i = 0; i < 96; i++) gx_render_dump_copy(i, ps3_log);
             const struct { const char* name; uint32_t from, size; } parts[] = {{"mem1", 0x80000000u, 24u << 20}, {"mem2", 0x90000000u, 64u << 20}};
             for (auto& m : parts) { char p[128]; std::sprintf(p, "/dev_hdd0/game/%s/USRDIR/debug/%s.bin", PS3_ID, m.name); if (FILE* f = std::fopen(p, "wb")) { std::fwrite(ram(m.from), 1, m.size, f); std::fclose(f); } }
