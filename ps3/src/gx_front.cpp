@@ -343,7 +343,7 @@ void housekeeping() {
         if (asks < 0) asks = !stat("/dev_hdd0/game/" PS3_ID "/USRDIR/debug", &st);
         if (asks == 2 && !g_ftrace_arm) { asks = 1; for (unsigned i = 0; i < 96; i++) gx_render_dump_copy(i, ps3_log);
             const struct { const char* name; uint32_t from, size; } parts[] = {{"mem1", 0x80000000u, 24u << 20}, {"mem2", 0x90000000u, 64u << 20}};
-            for (auto& m : parts) { char p[128]; std::snprintf(p, sizeof p, "/dev_hdd0/game/%s/USRDIR/debug/%s.bin", PS3_ID, m.name); if (FILE* f = std::fopen(p, "wb")) { std::fwrite(ram(m.from), 1, m.size, f); std::fclose(f); } }
+            for (auto& m : parts) { char p[128]; std::sprintf(p, "/dev_hdd0/game/%s/USRDIR/debug/%s.bin", PS3_ID, m.name); if (FILE* f = std::fopen(p, "wb")) { std::fwrite(ram(m.from), 1, m.size, f); std::fclose(f); } }
             ps3_log("[gx] a picture and the game's memory were written down\n"); }
         if (asks == 1 && t - looked > TICKS) { looked = t; if (!stat(file, &st)) { unlink(file); g_ftrace_arm = 1; asks = 2; } }
     }
