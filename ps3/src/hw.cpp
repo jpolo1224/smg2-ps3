@@ -181,6 +181,11 @@ void hw_write(uint32_t a, uint32_t v, unsigned n) {
     if (o >= 0x1800000 && o < 0x1800400) { s_misc[(o & 0x3FF) / 4] = v; return; }
     if (once(a | 1)) ps3_log("[hardware] write %08x = %x (%u bytes)\n", unsigned(a), unsigned(v), n);
 }
+// (x, y, where it goes): how far away the picture is there. The game asks it under each star pointer, for what the pointer may
+// touch, and for the bubbles of those who talk. The picture lies in the graphics chip's memory, and reading it back would make the
+// game wait (in ARMSX3 it is only there with Write Depth Buffer), so nothing is ever in front: a Star Bit is picked up behind a
+// wall too. With 0, as before, all of them counted as hidden.
+GAME_FUNCTION(0x805CC270, GXPeekZ) { at(c.gpr[5]) = 0x00FFFFFFu; return false; }
 GAME_FUNCTION(0x805E3F60, IPCReadReg) { c.gpr[3] = ipc_read(c.gpr[3]); return false; }
 GAME_FUNCTION(0x805E3F70, IPCWriteReg) { ipc_write(c.gpr[3], c.gpr[4]); return false; }
 // These two load a program into the sound chip and measure it; ours needs neither (dsp.cpp)
