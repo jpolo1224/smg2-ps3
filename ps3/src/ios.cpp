@@ -46,6 +46,9 @@ const char* discRead(uint32_t to, uint32_t n, uint32_t from) {
     if (!inRam(to, n)) return "no memory there";
     s_reads++; s_bytes += n;
     const uint32_t begin = to, all = n; std::memset(ram(to), 0, n);
+    static int slow = -1;  // for tests: debug/slow_disc.txt, the ms every read takes longer, as on a PS3's drive
+    if (slow < 0) { slow = 0; if (FILE* f = fopen(PS3_USRDIR "/debug/slow_disc.txt", "r")) { if (fscanf(f, "%d", &slow) != 1 || slow < 0 || slow > 1000) slow = 0; fclose(f); ps3_log("[disc] every read takes %d ms longer, as asked\n", slow); } }
+    if (slow) usleep(useconds_t(slow) * 1000);
     const char* wrong = nullptr;
     while (n) {
         auto it = std::upper_bound(s_places.begin(), s_places.end(), from, [](uint32_t f, const Place& p) { return f < p.from; });
