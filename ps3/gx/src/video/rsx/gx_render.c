@@ -5325,6 +5325,27 @@ static int kept_clean(RunKept *e)
     return 1;
 }
 
+static void kept_forget(void)
+{
+    g_kept_full++;
+    memset(s_kept, 0, sizeof s_kept);
+    s_kept_reset = s_tex_frame;
+    s_kept_waiting = 1;
+}
+
+/* Between two levels hardly any of what is kept is still drawn. That is the time to give the room back, not the first
+ * picture of the next level, which needs all of it at once. */
+static u32 s_kept_live, s_kept_idle;        /* corners drawn from the store this picture; pictures in a row with few */
+static void kept_picture(void)
+{
+    extern u32 g_keep_used;
+    s_kept_idle = g_keep_used > 6u << 20 && s_kept_live < g_keep_used / (SPU_RV_BYTES * 12u) ? s_kept_idle + 1u : 0u;
+    s_kept_live = 0;
+    if (s_kept_idle < 60u || s_kept_waiting || s_tex_frame - s_kept_reset <= 900u) return;
+    s_kept_idle = 0;
+    kept_forget();
+}
+
 /* Room in the store for `e`; 0 if there is none now. */
 static int kept_room(RunKept *e, u32 vtot, u32 itot)
 {
@@ -5343,10 +5364,7 @@ static int kept_room(RunKept *e, u32 vtot, u32 itot)
     e->dst = NULL;
     e->retry = s_tex_frame + 60u;
     if (s_tex_frame - s_kept_reset > 900u) {    /* a new place: begin again */
-        g_kept_full++;
-        memset(s_kept, 0, sizeof s_kept);
-        s_kept_reset = s_tex_frame;
-        s_kept_waiting = 1;
+        kept_forget();
     }
     return 0;
 }
@@ -5421,7 +5439,7 @@ static void run_issue(void *ctx, const GXState *g, unsigned vat, u32 cmd_addr,
     (void)verts; (void)nidx;
     if (prims < 2)
         goto singly;
-    if (s_kept_frame != s_tex_frame) { s_kept_frame = s_tex_frame; s_kept_verts = s_kept_looked = 0; }
+    if (s_kept_frame != s_tex_frame) { s_kept_frame = s_tex_frame; s_kept_verts = s_kept_looked = 0; kept_picture(); }
     if (!(g->parser.cp.vcd_lo & 1u) && (why = WHY_NO_PLACE, kept = kept_find(cmd_addr, cmd_bytes, kept_sig(&g->parser.cp, vat))) != NULL) {
         if (kept->ready && !kept->nr && s_kept_looked < KEPT_LOOKED_A_PICTURE &&
             vtx_build_spu_job(&g->parser.cp, vat, cmd_addr + kept->first_pos + 3u, 1, 0, &job) == 0) {
@@ -5436,6 +5454,7 @@ static void run_issue(void *ctx, const GXState *g, unsigned vat, u32 cmd_addr,
                 kept->retry = s_tex_frame + (8u << (kept->fails < 7u ? kept->fails++ : 7u));
             } else if (s_tex_frame - kept->made < 64u + (kept->sig & 31u) || s_kept_verts >= KEPT_VERTS_A_PICTURE) {
                 g_kept_hits++;
+                s_kept_live += kept->vtot;
                 io_off = kept->io_off; idx_off = kept->idx_off;
                 vtot = kept->vtot; itot = kept->itot;
                 first_op = kept->first_op; first_pos = kept->first_pos;
