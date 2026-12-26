@@ -47,6 +47,7 @@ extern uint64_t g_ppu_draws, g_ppu_verts, g_spu_too_big;
 extern uint32_t g_keep_used;
 void gx_render_texture_cost(char* out, unsigned n);
 void gx_render_left(char* to, unsigned size);
+const char* mkw_renderer_profile();
 void gx_render_why(char* to, unsigned size, double pictures);
 void vram_state(uint32_t out[4]);
 extern uint64_t g_sg_count, g_sg_ticks[4];
@@ -398,6 +399,9 @@ void housekeeping() {
         { uint32_t v[4]; vram_state(v); ps3_log("[gx] graphics memory: %u KB in %u pieces, %u KB free, the largest %u KB\n", unsigned(v[0]), unsigned(v[3]), unsigned(v[1]), unsigned(v[2])); }
         char cost[256]; gx_render_texture_cost(cost, sizeof cost); ps3_log("[gx] textures in these ten seconds: %s\n", cost);
         static uint64_t kept[4]; const uint64_t k[4] = {g_kept_hits, g_kept_made, g_kept_changed, g_spu_jobs};
+        // debug/phases.txt: where the drawing thread's time goes (measuring costs some itself)
+        { static int phases = -1; if (phases < 0) { FILE* f = std::fopen(PS3_USRDIR "/debug/phases.txt", "r"); phases = f != nullptr; if (f) std::fclose(f); }
+          if (phases) { char line[1100]; std::snprintf(line, sizeof line, "%s", mkw_renderer_profile()); for (char* p = std::strtok(line, "\n"); p; p = std::strtok(nullptr, "\n")) ps3_log("[phase] %s\n", p); } }
         if (n0 && n) { char why[500]; gx_render_why(why, sizeof why, double(n)); ps3_log("[gx] converted a picture: %s\n", why); }
         if (n0 && n) ps3_log("[gx] shapes a picture: %.0f drawn as they were, %.0f converted jobs; in ten seconds %llu newly kept, %llu had changed; %u KB kept, begun again %llu times\n",
             double(k[0] - kept[0]) / double(n), double(k[3] - kept[3]) / double(n), (unsigned long long)(k[1] - kept[1]), (unsigned long long)(k[2] - kept[2]), g_keep_used >> 10, (unsigned long long)g_kept_full);
