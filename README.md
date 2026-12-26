@@ -1,9 +1,77 @@
-# stest2
+<h1 align="center">Super Mario Galaxy 2 for PlayStation 3</h1>
 
-An experiment: running another console's program on the PS3 by translating its code ahead of time. It is not usable yet.
+> **This is a beta, and it has never been tested on a real PS3.** So far it has only run in [ARMSX3](https://github.com/ARMSX2/ARMSX3) on an Android device. I need your help to find out how it does on a console. If you have a PS3 that runs homebrew, please try it and [tell me how it went](https://github.com/jpolo1224/smg2-ps3/issues), good or bad.
 
-No game or part of one is in this repository. The translated code is made on your own computer from your own disc.
+Super Mario Galaxy 2 on the PlayStation 3. It isn't an emulator: the Wii and the PS3 both have PowerPC processors, so the game's own code runs directly on the console.
+
+## How you can help
+
+Play a level or two, then [open an issue](https://github.com/jpolo1224/smg2-ps3/issues) with:
+
+- **Your console:** model, and whether it runs CFW or HEN.
+- **What you saw:** whether it was smooth or slow, and in which galaxy. Crashes, freezes, wrong colors, missing objects and sound problems are all worth reporting.
+- **The log file:** `dev_hdd0/game/SMG2PS301/USRDIR/log.txt`. It holds the timings I need to make the game faster on a real PS3. Copy it before you start the game again, because every start writes a new one.
+
+"It worked fine" is useful too!
+
+## What's in the beta
+
+- **Set up from USB.** Put your game's files on a USB drive, start the game, and it copies them to the console with a progress bar. You only need the drive once.
+- **720p widescreen,** with a 60 FPS target.
+- **The whole game's controls on a PS3 controller.** The right stick moves the pointer, and one button does the spin.
+- **Tilt on the left stick,** for rolling on the Star Ball and gliding with Fluzzard.
+- **A settings menu.** Press Select + Start to change the language, volume, buttons, pointer and vibration.
+- **A check of your game files.** A damaged file is named, so it can't leave you stuck on a loading screen.
+- **English, French and Spanish.** The game follows your console's language, or you can choose one.
+
+## Not in yet
+
+- The second player.
+- Sounds from the Wii Remote's speaker.
+- Tilting the controller itself. Use the left stick instead.
+- Only a few galaxies have been tested so far, and nobody has played the game from start to finish. Back up your save if you care about it.
+
+## What you need
+
+- A PlayStation 3 that can run homebrew, or [ARMSX3](https://github.com/ARMSX2/ARMSX3) on Android.
+- Your own copy of Super Mario Galaxy 2, **US version (SB4E01)**. The game is not included.
+- [Dolphin](https://dolphin-emu.org) on a computer, to extract the disc.
+- About 1.4 GB of free space on the console, and a USB drive formatted as FAT32.
+
+## How to play
+
+1. Install `smg2-ps3.pkg` like any other package.
+2. In Dolphin, right-click the game and choose **Properties**. In the **Filesystem** tab, right-click the disc and extract all of it.
+3. Copy the extracted folder to a USB drive. It has the folders `sys` and `files` in it, and its name doesn't matter.
+4. Plug the drive in and start the game.
+
+## Controls
+
+| Button | What it does |
+| --- | --- |
+| Left stick | Move, roll the Star Ball, steer Fluzzard |
+| Right stick | Move the pointer (press it in to center) |
+| Cross | Jump, OK |
+| Square | Spin |
+| Circle, R1 or R2 | Shoot Star Bits |
+| L1 or L2 | Crouch |
+| Triangle | Camera behind Mario |
+| D-pad | Turn the camera |
+| Start | Pause |
+| Select + Start | Settings |
+
+On the title screen, press Cross and Circle together. You can change the buttons in the settings.
+
+## About the code
+
+No game file is in this repository. The game's code is translated on your own computer from your own disc.
 
 `ps3/gx` is the renderer of [mkwps3](https://github.com/rooklz/mkwps3) by rooklz, with changes. Licence: GPL-3.0 or later (LICENSE), other notices are next to the files they are about.
 
 What the program knows about its game comes from [Garigari](https://github.com/SMGCommunity/Garigari) (names and addresses, CC0) and [Faceship](https://github.com/tangerineturtle1/Faceship) (GPL-3.0: the controller, the sound program, the parts that are skipped). The sound program (`ps3/src/dac.cpp`) also follows [Dolphin](https://github.com/dolphin-emu/dolphin)'s (GPL-2.0 or later). `tools/dac/check.sh` compares it with Faceship's.
+
+## Thank you
+
+To tangerineturtle1 for [Faceship](https://github.com/tangerineturtle1/FaceShip), to the [Garigari](https://github.com/SMGCommunity/Garigari) project, to rooklz for the renderer of [mkwps3](https://github.com/rooklz/mkwps3), to the Dolphin team, and to the PS3 homebrew community behind PSL1GHT. None of this would exist without them.
+
+This is a free fan project, not affiliated with or endorsed by Nintendo or Sony.
