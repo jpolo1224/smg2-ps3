@@ -156,6 +156,20 @@ static void prof_snapshot(void)
     s_prof_window_frames = 0;
 }
 
+/* What each phase took since this was last asked, in ticks: for telling where a
+ * single slow picture went. The counters begin again at every report. */
+unsigned prof_since(u32 *out)
+{
+    static u64 was[PH_COUNT];
+    int i;
+    for (i = 0; i < PH_COUNT; i++) {
+        const u64 now = g_prof.acc[i];
+        out[i] = (u32)(now >= was[i] ? now - was[i] : now);
+        was[i] = now;
+    }
+    return PH_COUNT;
+}
+
 /* The profiler costs two timebase reads per region, ~15,000 regions a race
  * frame: off until the control port's `prof` first asks, then on for good. */
 static volatile int s_prof_wanted;
