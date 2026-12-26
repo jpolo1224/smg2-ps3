@@ -5,12 +5,16 @@ set -o pipefail
 export R=$(cd "$(dirname "$0")/.." && pwd); export O=$R/build; mkdir -p "$O/o"
 export CXX="$PS3DEV/ppu/bin/ppu-g++" AS="$PS3DEV/ppu/bin/ppu-gcc" I="-I$PSL1GHT/ppu/include -I$PSL1GHT/ppu/include/rsx -I$PS3DEV/ppu/include"
 { ls "$R"/ps3/src/*.cpp "$R"/ps3/src/*.S "$R"/ps3/compat/*.c; find "$R/ps3/gx/src" -name '*.c'; } > "$O/part"
+# COUNT_BLOCKS=1: every block of our code counts how often it runs (tools/blocks.pl), for measuring
+gcc() { if [ -n "$COUNT_BLOCKS" ]; then local a=() x; for x; do [ "$x" = -c ] && x=-S; [ "$x" = "$o" ] && x=$o.s; a+=("$x"); done
+    "${a[@]}" && perl "$R/tools/blocks.pl" < "$o.s" > "$o.k.s" && $AS -mcpu=cell -maltivec -c "$o.k.s" -o "$o"; else "$@"; fi; }
+export -f gcc
 one() { n=${1##*/ps3/}; o=$O/o/${n//\//_}.o
   case $1 in
     *.S) $AS -mcpu=cell -Wa,-mregnames -c "$1" -o "$o" 2> "$o.err";;
-    */ps3/gx/*) $AS -std=gnu11 -mcpu=cell -mhard-float -maltivec -mabi=altivec -mminimal-toc -O3 -fcommon -fno-strict-aliasing -D__PS3__ -DNDEBUG -DLOG_LEVEL_COMPILED=3 -I"$R/ps3/gx" $I -w -c "$1" -o "$o" 2> "$o.err";;
-    *.c) $AS -O2 -mcpu=cell -w -include $R/ps3/compat/ps3compat.h -I"$R/ps3/compat" $I -c "$1" -o "$o" 2> "$o.err";;
-    *) $CXX -std=gnu++20 -O2 -g1 -w -mcpu=cell -maltivec -mabi=altivec -mminimal-toc -fno-strict-aliasing -fwrapv -ffp-contract=off -ffunction-sections -fdata-sections -DNDEBUG -D__PS3__ -I"$R/ps3/src" -I"$R/ps3/compat" $I -c "$1" -o "$o" 2> "$o.err";;
+    */ps3/gx/*) gcc $AS -std=gnu11 -mcpu=cell -mhard-float -maltivec -mabi=altivec -mminimal-toc -O3 -fcommon -fno-strict-aliasing -D__PS3__ -DNDEBUG -DLOG_LEVEL_COMPILED=3 -I"$R/ps3/gx" $I -w -c "$1" -o "$o" 2> "$o.err";;
+    *.c) gcc $AS -O2 -mcpu=cell -w -include $R/ps3/compat/ps3compat.h -I"$R/ps3/compat" $I -c "$1" -o "$o" 2> "$o.err";;
+    *) gcc $CXX -std=gnu++20 -O2 -g1 -w -mcpu=cell -maltivec -mabi=altivec -mminimal-toc -fno-strict-aliasing -fwrapv -ffp-contract=off -ffunction-sections -fdata-sections -DNDEBUG -D__PS3__ -I"$R/ps3/src" -I"$R/ps3/compat" $I -c "$1" -o "$o" 2> "$o.err";;
   esac && echo "OK $n" || { echo "FAIL $n"; grep -m12 -E "rror:" "$o.err" || tail -n 12 "$o.err"; }; }
 export -f one
 xargs -P "$(nproc)" -I{} bash -c 'one {}' < "$O/part" | tee "$O/result" | grep -v ^OK

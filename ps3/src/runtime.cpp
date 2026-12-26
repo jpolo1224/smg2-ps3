@@ -117,8 +117,17 @@ uint64_t ps3_feeds() { return s_feeds; }
 static inline bool counting() { return at(CTX + 0x600) != 0; }
 struct Cost { uint64_t ticks; uint32_t n; };
 static Cost s_ours[4096], s_traps[4096];
+extern "C" uint32_t __start_blkcnt[] __attribute__((weak)), __stop_blkcnt[] __attribute__((weak));   // tools/blocks.pl: how often each block of ours ran
+static void reportBlocks(double pictures, unsigned part) {
+    const size_t n = __stop_blkcnt - __start_blkcnt; if (!__start_blkcnt || !n) return;
+    char name[96]; snprintf(name, sizeof name, PS3_USRDIR "/debug/blocks-%u.bin", part % 40);
+    if (FILE* f = std::fopen(name, "wb")) { const float p = float(pictures); std::fwrite(&p, 4, 1, f); std::fwrite(__start_blkcnt, 4, n, f); std::fclose(f); }
+    std::memset(__start_blkcnt, 0, 4 * n);
+}
 void ps3_report_counts(double pictures) {
-    if (!counting() || pictures <= 0) return;
+    if (pictures <= 0) return;
+    static unsigned blocks; reportBlocks(pictures, blocks++);
+    if (!counting()) return;
     static uint32_t before[13]; double p[13]; for (int i = 0; i < 13; i++) { const uint32_t v = at(CTX + 0x600 + 4 * i); p[i] = double(v - before[i]) / pictures; before[i] = v; }
     ps3_log("[count] a picture: %.0f instructions, fifo %.0f + floats %.0f, pairs %.0f, pair loads and stores %.0f, halves %.0f, looked-up jumps %.0f, floats kept %.0f, ours %.0f, addresses %.0f, two registers %.0f, carries %.0f, estimates %.0f\n",
         p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11], p[12]);
