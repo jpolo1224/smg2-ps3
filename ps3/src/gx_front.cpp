@@ -18,7 +18,7 @@ uint32_t hw_blocks_lost();                // hw.cpp
 
 uint64_t kernel_idle(), dsp_frames();
 void ps3_free_memory(unsigned* system, unsigned* own);
-extern "C" int g_pixel_report; extern "C" uint32_t g_narrow_pictures, g_narrow_changes; extern "C" volatile int rsx_hold_flips; extern "C" volatile uint32_t g_flips_lost; extern "C" uint64_t g_rsx_behind_ticks; extern "C" uint32_t g_rsx_behind_count, g_rsx_behind_long;
+extern "C" int g_pixel_report, g_job_record; extern "C" uint32_t g_narrow_pictures, g_narrow_changes; extern "C" volatile int rsx_hold_flips; extern "C" volatile uint32_t g_flips_lost; extern "C" uint64_t g_rsx_behind_ticks; extern "C" uint32_t g_rsx_behind_count, g_rsx_behind_long;
 extern "C" {
 void spu_vtx_health(uint32_t* left_out, uint32_t* first4, uint32_t* one_by_one, uint32_t* odd);
 struct GxSink {  // the same table as in ps3/gx/src/platform/ps3/renderer_glue.c
@@ -491,6 +491,7 @@ void housekeeping() {
     s_slow = {}; s_over20 = s_over30 = 0;
     if (!std::remove("/dev_hdd0/game/" PS3_ID "/USRDIR/debug/light.txt")) g_light_report = 1;
     if (!std::remove(PS3_USRDIR "/debug/pixels.txt")) g_pixel_report = 1;
+    if (!std::remove(PS3_USRDIR "/debug/jobs.txt")) g_job_record = 1;
     static unsigned reports;
     if (reports++ < 6 || reports % 30 == 0) { mkw_renderer_stats(text, sizeof text); ps3_log("%s\n", text); }
     report = t; shown = frames;

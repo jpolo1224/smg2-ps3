@@ -226,8 +226,10 @@ static int arena_retire_oldest(int wait)
     return 1;
 }
 
+static void jr_edge(void);
 void spu_vtx_frame_mark(u32 serial)
 {
+    jr_edge();
     while (arena_retire_oldest(0))
         ;
     if (s_mark_head - s_mark_tail == ARENA_MARKS && !arena_retire_oldest(1)) {
@@ -553,6 +555,70 @@ uint64_t spu_vtx_skin_store(const void *src, unsigned bytes, u32 gen)
     return (uint64_t)(uintptr_t)d;
 }
 
+/* One picture's jobs as they are, for tools/spu_time.cpp (debug/jobs.txt, gx_front.cpp): the jobs themselves, then every
+ * 4 KB of memory they read. From one frame mark to the next. */
+int g_job_record;
+static u8 *s_jr_page; static SpuVtxJob *s_jr_job; static u32 s_jr_n;
+#define JR_MOST 6144u
+static void jr_mark(u32 a, u32 n)
+{
+    u32 p;
+    if (n) for (p = a >> 12; p <= (a + n - 1u) >> 12; p++) s_jr_page[p >> 3] |= (u8)(1u << (p & 7u));
+}
+static void jr_job(const SpuVtxJob *j)
+{
+    const u32 run = j->flags & SPU_JOB_RUN, bytes = run ? j->stream_bytes : (u32)j->vert_count * j->vert_size;
+    const u8 *sb = (const u8 *)(uintptr_t)j->stream_ea;
+    u32 a, off = 0;
+    if (s_jr_n >= JR_MOST) return;
+    s_jr_job[s_jr_n++] = *j;
+    jr_mark((u32)j->stream_ea, bytes + 128u);
+    for (a = 0; a < j->nattrs && j->attr[a].kind != SVA_END; a++) {
+        const SpuVtxAttr *t = &j->attr[a];
+        const u32 at = off;
+        u32 pos = 0, left = run ? j->prims : 1u;
+        if (t->kind == SVA_PNMTXIDX || t->kind == SVA_TEXMTXIDX) { off += 1u; continue; }
+        if (t->mode == SVM_DIRECT) {
+            if (t->kind == SVA_COL0 || t->kind == SVA_COL1) off += t->fmt == SVC_RGB565 || t->fmt == SVC_RGBA4 ? 2u : t->fmt == SVC_RGB8 || t->fmt == SVC_RGBA6 ? 3u : 4u;
+            else off += (u32)t->count * (t->fmt <= SVF_S8 ? 1u : t->fmt <= SVF_S16 ? 2u : 4u);
+            continue;
+        }
+        off += t->mode == SVM_IDX8 ? 1u : 2u;
+        while (left--) {
+            u32 n = j->vert_count, v; const u8 *p = sb;
+            if (run) {
+                while (pos < bytes && !sb[pos]) pos++;
+                if (pos + 3u > bytes) break;
+                n = (u32)sb[pos + 1] << 8 | sb[pos + 2]; p = sb + pos + 3; pos += 3u + n * j->vert_size;
+            }
+            for (v = 0; v < n; v++) {
+                const u8 *q = p + v * j->vert_size + at;
+                const u32 x = t->mode == SVM_IDX8 ? q[0] : (u32)q[0] << 8 | q[1];
+                jr_mark((u32)t->array_ea + x * t->stride, t->stride);
+            }
+        }
+    }
+}
+static void jr_edge(void)
+{
+    if (g_job_record == 1) {
+        s_jr_page = (u8 *)calloc(1, 1u << 17); s_jr_job = (SpuVtxJob *)malloc(JR_MOST * sizeof(SpuVtxJob)); s_jr_n = 0;
+        g_job_record = s_jr_page && s_jr_job ? 2 : 0;
+        if (g_job_record) return;
+    } else if (g_job_record == 2) {
+        FILE *f = fopen("/dev_hdd0/game/STEST0002/USRDIR/debug/jobs.bin", "wb");
+        u32 p, n = 0;
+        g_job_record = 0;
+        if (f) {
+            fwrite(&s_jr_n, 4, 1, f); fwrite(s_jr_job, sizeof(SpuVtxJob), s_jr_n, f);
+            for (p = 0; p < 1u << 20; p++) if (s_jr_page[p >> 3] >> (p & 7u) & 1u) { const u32 a = p << 12; fwrite(&a, 4, 1, f); fwrite((const void *)(uintptr_t)a, 4096, 1, f); n++; }
+            fclose(f);
+        }
+        LOG_INFO(LOG_CORE, "JOBS %u jobs, %u pages", (unsigned)s_jr_n, (unsigned)n);
+    } else return;
+    free(s_jr_page); free(s_jr_job); s_jr_page = NULL; s_jr_job = NULL;
+}
+
 int spu_vtx_submit(const SpuVtxJob *job)
 {
     u32 h, spins = 0;
@@ -595,6 +661,7 @@ int spu_vtx_submit(const SpuVtxJob *job)
      * store after it needs ordering against it, and the SPU's view of HEAD is
      * already ordered by the barrier above. It is gone. */
     __asm__ volatile("lwsync" ::: "memory");
+    if (g_job_record == 2) jr_job(job);
     *ring_word(SPU_OFF_HEAD) = h + 1;
     /* Every eighth job, not every one: a wake is a system call. Whoever needs
      * the results waits in spu_vtx_join, which wakes them all. */
