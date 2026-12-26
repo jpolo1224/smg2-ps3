@@ -3962,7 +3962,7 @@ static u32 rsx_primitive(GXPrimitive p);
  * place right here, eight or so vector operations each, and then all that
  * follow each other with the same material are one draw. */
 #define SMALL_CORNERS 12u
-typedef struct { u8 kind, mode, fmt, two; u16 off, stride; const u8 *base; vector float scale; } SmallAttr;
+typedef struct { u8 kind, mode, fmt, pick; u16 off, stride; const u8 *base; vector float scale; } SmallAttr;
 static struct { int valid, ok; u32 cp_gen; unsigned vat, n; SmallAttr a[SPU_VTX_MAX_ATTRS]; } s_small;
 u64 g_small_joined, g_small_begun, g_small_cut[6];
 
@@ -3983,7 +3983,7 @@ static int small_format(const GXState *g, unsigned vat, u32 addr, u32 vsize)
         union { f32 f[4]; vector float v; } k;
         if (t->kind == SVA_END) break;
         s->kind = t->kind; s->mode = t->mode; s->fmt = t->fmt; s->off = (u16)off; s->stride = t->stride;
-        s->two = t->count < 3u; s->base = (const u8 *)(uintptr_t)t->array_ea;
+        s->pick = t->fmt == SVF_F32 && t->count < 3u ? (u8)(7u - t->count) : t->fmt; s->base = (const u8 *)(uintptr_t)t->array_ea;
         if (t->mode != SVM_DIRECT && !(job.flags & SPU_JOB_SCAN)) return 0;
         if (t->kind == SVA_COL0 || t->kind == SVA_COL1) {
             bytes = t->fmt == SVC_RGB565 || t->fmt == SVC_RGBA4 ? 2u : t->fmt == SVC_RGB8 || t->fmt == SVC_RGBA6 ? 3u : 4u;
@@ -4009,12 +4009,14 @@ static int small_format(const GXState *g, unsigned vat, u32 addr, u32 vsize)
 /* Puts n corners where position matrix pn has them. */
 static int small_put(const GXState *g, u32 addr, u32 n, u32 vsize, RenderVertex *out)
 {
-    static const vector unsigned char pick[5] = {
+    static const vector unsigned char pick[7] = {
         {16,16,16,0, 16,16,16,1, 16,16,16,2, 16,16,16,16},      /* u8  */
         {0,16,16,16, 1,16,16,16, 2,16,16,16, 16,16,16,16},      /* s8  */
         {16,16,0,1, 16,16,2,3, 16,16,4,5, 16,16,16,16},         /* u16 */
         {0,1,16,16, 2,3,16,16, 4,5,16,16, 16,16,16,16},         /* s16 */
-        {0,1,2,3, 4,5,6,7, 8,9,10,11, 16,16,16,16} };
+        {0,1,2,3, 4,5,6,7, 8,9,10,11, 16,16,16,16},
+        {0,1,2,3, 4,5,6,7, 16,16,16,16, 16,16,16,16},           /* two floats, one float: what lies behind may be no number */
+        {0,1,2,3, 16,16,16,16, 16,16,16,16, 16,16,16,16} };
     static const vector unsigned char rgba = {16,16,16,16, 16,16,16,16, 16,16,16,16, 0,1,2,3}, pair = {0,1,2,3,4,5,6,7, 16,17,18,19,20,21,22,23};
     const vector float zero = (vector float){0.0f, 0.0f, 0.0f, 0.0f};
     const vector unsigned int last = (vector unsigned int){0u, 0u, 0u, ~0u}, solid = (vector unsigned int){0u, 0u, 0u, 0xFFu};
@@ -4038,7 +4040,7 @@ static int small_put(const GXState *g, u32 addr, u32 n, u32 vsize, RenderVertex 
                 col = (vector unsigned int)vec_perm(q, (vector unsigned char)zero, rgba);
                 if (s->fmt != SVC_RGBA8) col = vec_or(col, solid);
             } else {
-                vector float v = (vector float)vec_perm(q, (vector unsigned char)zero, pick[s->fmt]);
+                vector float v = (vector float)vec_perm(q, (vector unsigned char)zero, pick[s->pick]);
                 if (s->fmt != SVF_F32) v = vec_ctf((vector signed int)v, 0);
                 v = vec_madd(v, s->scale, zero);
                 if (s->kind == SVA_POS) at = v; else tex[s->kind - SVA_TEX0] = v;
