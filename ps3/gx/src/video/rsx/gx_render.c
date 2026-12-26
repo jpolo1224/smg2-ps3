@@ -2714,7 +2714,7 @@ int g_fp_dump_req;
 static ShaderEntry *shaders_for_state_impl(const GXState *g);
 /* Where a shader build's time goes: evicting the slot, the vertex program,
  * the fragment program, the uploads. Timebase ticks, cumulative. */
-u64 g_sg_ticks[4], g_sg_count;
+u64 g_sg_ticks[4], g_sg_count, g_fp_recolored;
 
 static ShaderEntry *shaders_for_state(const GXState *g)
 {
@@ -2825,6 +2825,13 @@ static FpEntry *fragment_program_for_state(const GXState *g, u32 clock)
     {   /* Fewer steps and registers for every pixel. */
         int regs = (int)tinfo.temps_used, left = fp_tidy(fp_code, (int)fe.used, NULL, NULL, 0, &regs);
         if (left) { fe.used = (u32)left; tinfo.temps_used = (u32)regs; }
+    }
+    {   /* built before with other colours? */
+        extern u64 g_tev_shape; extern u64 g_fp_recolored;
+        static u32 shapes[1024];
+        const u32 s = (u32)(g_tev_shape >> 32) ^ (u32)g_tev_shape, at = (u32)(g_tev_shape >> 7) & 1023u;
+        if (shapes[at] == s) g_fp_recolored++;
+        shapes[at] = s;
     }
     t2 = prof_tb();
     g_sg_ticks[2] += t2 - t1;                /* fragment program */

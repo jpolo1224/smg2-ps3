@@ -1528,6 +1528,31 @@ int g_tev_show_red;
  * before it asks for a program; part of the program's identity. */
 unsigned g_tev_intensity_maps;
 
+/* Which colours the game loaded are read by the program at all: bit r the
+ * colour, bit 4 + r the alpha of register r before a stage replaces it. The
+ * others change without the program changing, and Galaxy 2 leaves whatever the
+ * last material had in them: its title built 16 programs a picture for that. */
+static unsigned tev_colors_read(const BPState *bp, unsigned stages)
+{
+    unsigned held = 0xFFu, read = 0, i, k;
+    for (i = 0; i < stages && i < BP_MAX_TEV_STAGES; i++) {
+        const u32 cc = bp->tev[i].color_env, ac = bp->tev[i].alpha_env;
+        const unsigned ca[4] = { BITS(cc, TEV_CC_A_SHIFT, TEV_CC_ARG_BITS), BITS(cc, TEV_CC_B_SHIFT, TEV_CC_ARG_BITS),
+                                 BITS(cc, TEV_CC_C_SHIFT, TEV_CC_ARG_BITS), BITS(cc, TEV_CC_D_SHIFT, TEV_CC_ARG_BITS) };
+        const unsigned aa[4] = { BITS(ac, TEV_AC_A_SHIFT, TEV_AC_ARG_BITS), BITS(ac, TEV_AC_B_SHIFT, TEV_AC_ARG_BITS),
+                                 BITS(ac, TEV_AC_C_SHIFT, TEV_AC_ARG_BITS), BITS(ac, TEV_AC_D_SHIFT, TEV_AC_ARG_BITS) };
+        for (k = 0; k < 4u; k++) {
+            if (ca[k] <= TEV_CC_C2_A) read |= held & 1u << ((ca[k] >> 1) + (ca[k] & 1u ? 4u : 0u));
+            if (aa[k] <= TEV_AC_C2) read |= held & 16u << aa[k];
+        }
+        held &= ~(1u << BITS(cc, TEV_CC_DEST_SHIFT, 2) | 16u << BITS(ac, TEV_AC_DEST_SHIFT, 2));
+    }
+    return read;
+}
+
+/* The program without the values of its colours, for counting. */
+u64 g_tev_shape;
+
 u64 tev_state_hash(const BPState *bp)
 {
     /* FNV-1a: cheap, and good enough for a cache key whose collisions would
@@ -1549,18 +1574,6 @@ u64 tev_state_hash(const BPState *bp)
     MIX(bp->genmode.num_texgens);
     MIX(bp->genmode.num_colorchans);
 
-    /* The register colours are baked into the program as literals, so they
-     * are part of its identity. */
-    {
-        unsigned r5, c5;
-        union { float f; u32 u; } cv5;
-        for (r5 = 0; r5 < 4; r5++)
-            for (c5 = 0; c5 < 4; c5++) {
-                cv5.f = bp->tev_reg[r5][c5];
-                MIX(cv5.u);
-            }
-    }
-
     for (i = 0; i < stages && i < BP_MAX_TEV_STAGES; i++) {
         MIX(bp->tev[i].color_env);
         MIX(bp->tev[i].alpha_env);
@@ -1579,18 +1592,8 @@ u64 tev_state_hash(const BPState *bp)
         MIX(bp->tev[i].konst_alpha);
     }
 
-    /* The konst colours themselves, and the swap tables, are literals and
-     * swizzles baked into the code. Only mixed in when the group is on, so
-     * stepping it off from the pad reproduces the previous cache behaviour
-     * exactly rather than merely the previous pictures. */
     if (g_gx_state_mask & GX_STATE_KONST) {
-        unsigned r6, c6, t6;
-        union { float f; u32 u; } cv6;
-        for (r6 = 0; r6 < 4; r6++)
-            for (c6 = 0; c6 < 4; c6++) {
-                cv6.f = bp->tev_konst[r6][c6];
-                MIX(cv6.u);
-            }
+        unsigned c6, t6;
         for (t6 = 0; t6 < 4; t6++)
             for (c6 = 0; c6 < 4; c6++)
                 MIX(bp->tev_swap[t6][c6]);
@@ -1642,6 +1645,31 @@ u64 tev_state_hash(const BPState *bp)
 
     /* Alpha test, depth and blending are state the same program runs under, so
      * none of them is mixed in. */
+
+    g_tev_shape = h;
+
+    /* The colours are literals in the program, so those it reads are part of
+     * what it is. */
+    {
+        const unsigned read = tev_colors_read(bp, stages);
+        union { float f; u32 u; } cv;
+        unsigned r, c;
+        for (r = 0; r < 4; r++) {
+            if (read >> r & 1u) for (c = 0; c < 3; c++) { cv.f = bp->tev_reg[r][c]; MIX(cv.u); }
+            if (read >> (4u + r) & 1u) { cv.f = bp->tev_reg[r][3]; MIX(cv.u); }
+        }
+        if (g_gx_state_mask & GX_STATE_KONST)
+            for (i = 0; i < stages && i < BP_MAX_TEV_STAGES; i++) {
+                float k[4];
+                konst_value(bp, bp->tev[i].konst_color, 0, k);
+                for (c = 0; c < 3; c++) { cv.f = k[c]; MIX(cv.u); }
+                konst_value(bp, bp->tev[i].konst_alpha, 1, k);
+                cv.f = k[3]; MIX(cv.u);
+            }
+        else {  /* then c2 stands in for them */
+            for (c = 0; c < 4; c++) { cv.f = bp->tev_reg[3][c]; MIX(cv.u); }
+        }
+    }
 
     #undef MIX
     return h;
