@@ -28,6 +28,9 @@ bool Lift::load(const string& disc) {
 static u32 Df(int op, int d, int a, int i) { return u32(op) << 26 | d << 21 | a << 16 | (i & 0xFFFF); }
 static u32 Xf(int op, int d, int a, int b, int x, int rc = 0) { return u32(op) << 26 | d << 21 | a << 16 | b << 11 | x << 1 | rc; }
 static u32 clr(int a, int s) { return u32(30) << 26 | s << 21 | a << 16 | 0 << 11 | 0 << 6 | 1 << 5; }  // clrldi a,s,32
+// A result compared with 0 as 32 bits. The forms that do it by themselves (rlwinm. extsw. extsb. srawi. ...) are among the
+// instructions a PS3 takes from its slow microcode, as are lha, lmw and stmw: what they do is written out below.
+static u32 test(int r) { return Df(11, 0, r, 0); }
 static u32 extsw(int a, int s, int rc = 0) { return Xf(31, s, a, 0, 986, rc); }
 static u32 mr(int a, int s) { return Xf(31, s, a, s, 444); }
 static u32 ld(int d, int off) { return Df(58, d, 13, off); }
@@ -343,7 +346,7 @@ void Lift::run() {
         struct After { State& s; int& r; ~After() { if (r >= 0 && r != 1 && r != 2 && r != 13 && !(s.known >> r & 1)) s.near |= 1u << r; } } after{s, sum_to};
         auto hw = [&](unsigned a, int d) { if (a && s.near >> a & 1) return true; if (!a || !(s.known >> a & 1) || fifo(a, d)) return false; u32 e = s.val[a] + d; return e >> 25 == 0xCC000000u >> 25 || (e >= 0xC0000000u && e < 0xC1800000u) || (e >= 0xD0000000u && e < 0xD4000000u); };
         auto hwtrap = [&](unsigned a) { if (a != 1 && a != 2 && a != 13) need(a); if (emit) hardware.insert(pc); trap("hardware register"); };
-        auto lt = [&](int r, int x, int rc) { (void)x; if (rc) E(extsw(2, r, 1)); };
+        auto lt = [&](int r, int x, int rc) { (void)x; if (rc) E(test(r)); };
 
         if (emit) { auto h = hle.find(pc); if (h != hle.end()) { E(Df(32, 2, 13, ctx::HLE)); E(mts(2, 9)); E(Df(14, 2, 0, h->second)); E(0x4E800420); note("our function"); }
             h = waits.find(pc); if (h != waits.end()) { E(Df(32, 2, 13, ctx::HLE)); E(mts(2, 9)); E(Df(14, 2, 0, h->second)); E(0x4E800420); note("a loop that waits"); }
@@ -355,7 +358,7 @@ void Lift::run() {
         case 3: E(w); break;  // twi
         case 7: E(w); set(i.d, false); break;
         case 8: E(extsw(2, i.a)); E(Df(8, i.d, 2, i.imm)); set(i.d, false); note("carry"); break;
-        case 12: case 13: E(extsw(2, i.a)); E(Df(12, i.d, 2, i.imm)); set(i.d, false); if (i.op == 13) E(extsw(2, i.d, 1)); note("carry"); break;
+        case 12: case 13: E(extsw(2, i.a)); E(Df(12, i.d, 2, i.imm)); set(i.d, false); if (i.op == 13) E(test(i.d)); note("carry"); break;
         case 10: case 11: if (w >> 21 & 1) bad("64-bit compare"); E(w); break;
         case 14:
             if (i.d == 2 || i.d == 13) { note("base register kept"); break; }
@@ -386,16 +389,16 @@ void Lift::run() {
             else if (i.x == 50) trap("rfi");
             else E(w);
             break;
-        case 20: if (i.rc) { E(w & ~1u); E(extsw(2, i.a, 1)); } else E(w); set(i.a, false); break;
+        case 20: if (i.rc) { E(w & ~1u); E(test(i.a)); } else E(w); set(i.a, false); break;
         case 21: case 23: { unsigned mb = i.c, me = w >> 1 & 31; uses2(i.d); if (i.d == 2) bad("r2 rotated");
-            if (i.rc && !(mb <= me && mb > 0)) { E(w & ~1u); set(i.a, mb <= me, mb <= me); E(extsw(2, i.a, 1)); } else { { const bool kn = i.op == 21 && s.known >> i.d & 1; const u32 v0 = s.val[i.d], ro = i.b ? v0 << i.b | v0 >> (32 - i.b) : v0, m = mb <= me ? (~0u >> mb) & (~0u << (31 - me)) : (~0u >> mb) | (~0u << (31 - me)); E(w); set(i.a, mb <= me, mb <= me); if (kn) { s.known |= 1u << i.a; s.val[i.a] = ro & m; } } } break; }
+            { { const bool kn = i.op == 21 && s.known >> i.d & 1; const u32 v0 = s.val[i.d], ro = i.b ? v0 << i.b | v0 >> (32 - i.b) : v0, m = mb <= me ? (~0u >> mb) & (~0u << (31 - me)) : (~0u >> mb) | (~0u << (31 - me)); E(w & ~1u); set(i.a, mb <= me, mb <= me); if (kn) { s.known |= 1u << i.a; s.val[i.a] = ro & m; } if (i.rc) E(test(i.a)); } } break; }
         case 24: case 25: case 26: case 27: { bool c = isclean(i.d), kn = s.known >> i.d & 1; u32 im16 = w & 0xFFFF, v = s.val[i.d];
             if (i.a == 2 || i.a == 13) { note("base register kept"); break; }
             if (w == 0x60000000u) { E(w); break; }
             if (i.d == 2) bad("r2 in a calculation");
             E(w); v = i.op == 24 ? v | im16 : i.op == 25 ? v | im16 << 16 : i.op == 26 ? v ^ im16 : v ^ im16 << 16; if (kn) setv(i.a, v, c); else set(i.a, c); break; }
         case 28: E(w); set(i.a, true, true); break;
-        case 29: E(w); set(i.a, true, true); if (w & 0x8000) E(extsw(2, i.a, 1)); break;
+        case 29: E(w); set(i.a, true, true); if (w & 0x8000) E(test(i.a)); break;
         case 32: case 33: case 34: case 35: case 40: case 41: case 42: case 43: case 48: case 49: case 50: case 51: {
             if (hw(i.a, i.imm)) { hwtrap(i.a); if (i.op & 1) { set(i.a, true, true); sum_to = i.a; } if (i.op < 48) set(i.d, true, true); break; }
             bool up = i.op & 1, fl = i.op >= 48; int d = i.imm; bool skip = !fl && (i.d == 2 || i.d == 13); if (skip) { note("base register kept"); break; }
@@ -411,8 +414,8 @@ void Lift::run() {
             if (i.op == 36 && close(i.d)) if (u32 e = fixed(i.a, d)) grew |= keeps.insert(e).second;
             if (i.op < 48 && i.d == 2) { if (i.a == 2 || up) bad("r2 stored"); int b = base(i.a, d); uses2(2); E(Df(i.op, 2, b, d)); break; }
             int b = base(i.a, d); E(Df(i.op, i.d, b, d)); if (up) { bool c = isclean(i.a); u32 kn = s.known >> i.a & 1, v = s.val[i.a] + d; set(i.a, c); if (kn) { s.known |= 1u << i.a; s.val[i.a] = v; } } break; }
-        case 46: { int d = i.imm, b = base(i.a, d); E(Df(46, i.d, b, d)); for (int r = i.d; r < 32; r++) set(r, true, true); break; }
-        case 47: { int d = i.imm, b = base(i.a, d); if (i.d <= 2) uses2(2); E(Df(47, i.d, b, d)); break; }
+        case 46: { int d = i.imm, b = base(i.a, d); for (int r = int(i.d); r < 32; r++) if (r != b) E(Df(32, r, b, d + 4 * (r - int(i.d)))); if (b >= int(i.d)) E(Df(32, b, b, d + 4 * (b - int(i.d)))); for (int r = i.d; r < 32; r++) set(r, true, true); break; }
+        case 47: { int d = i.imm, b = base(i.a, d); if (i.d <= 2) uses2(2); for (int r = int(i.d); r < 32; r++) E(Df(36, r, b, d + 4 * (r - int(i.d)))); break; }
         case 56: case 57: case 60: case 61: {
             int d = int(w << 20) >> 20, g = w >> 12 & 7, one = w >> 15 & 1; bool up = i.op & 1, ldq = i.op < 60;
             if (save[k]) { if (ldq) { if (emit) forget(i.d); } else if (emit) putback(i.d); E(ldq ? Df(58, 2, 1, d) : ld(2, ctx::PS1 + 8 * i.d)); E(ldq ? st(2, ctx::PS1 + 8 * i.d) : Df(62, 2, 1, d)); note("whole float kept"); break; }
@@ -583,17 +586,17 @@ void Lift::run() {
                     if (oe) bad("overflow bit"); if (i.a == 2 || (i.b == 2 && x9 != 104)) bad("r2 in a calculation");
                     E(w & ~1u); set(i.d, false); lt(i.d, 0, i.rc); break; }
                 default: {
-                    bool S = isclean(i.d), B = isclean(i.b), c = false, ext = true;
+                    bool S = isclean(i.d), B = isclean(i.b), c = false;
                     if (i.d == 2 && (i.x != 444 || i.b == 2)) uses2(2);
                     switch (i.x) {
                     case 28: c = S || B; break; case 60: c = S; break; case 444: c = S && B; break; case 316: c = S && B; break; case 412: case 476: case 284: case 124: c = false; break;
-                    case 24: case 536: c = true; break; case 792: case 824: c = false; ext = false; break; case 26: c = true; ext = false; break; case 954: case 922: c = true; ext = false; break;
+                    case 24: case 536: c = true; break; case 792: case 824: c = false; break; case 26: c = true; break; case 954: case 922: c = true; break;
                     default: trap("unknown instruction"); return;
                     }
                     if (i.a == 2 || i.a == 13) { note("base register kept"); break; }
                     bool sr = i.x == 444 ? sure(i.d) && sure(i.b) : i.x == 28 ? sure(i.d) || sure(i.b) : i.x == 24 || i.x == 536 || i.x == 26;
                     bool kn = i.x == 444 && s.known >> i.d & 1 && s.known >> i.b & 1; u32 v = s.val[i.d] | s.val[i.b];
-                    if (i.rc && ext) { E(w & ~1u); set(i.a, c, sr); lt(i.a, 0, 1); } else { E(w); set(i.a, c, sr); }
+                    E(w & ~1u); set(i.a, c, sr); lt(i.a, 0, i.rc);
                     if (kn) { s.known |= 1u << i.a; s.val[i.a] = v; }
                     break; }
                 }
@@ -650,7 +653,16 @@ void Lift::run() {
         { const u32 h = u32(fout[k] >> 32); for (int r = 0; r < 32; r++) if (half[r] >= 0) { if (!(h >> r & 1)) { half[r] = -1; dirty &= ~(1u << r); } else if (ends) { if (dirty >> r & 1) { buf.push_back({stfd(half[r], ctx::PS1 + 8 * r), 0, 0}); count["second half to memory"]++; } half[r] = -1; dirty &= ~(1u << r); } } }
         if (counting) {
             auto made = std::move(buf); buf.clear();
-            if (ins[k].leader) { int n = 1; while (k + n < N && !ins[k + n].leader && n < 4000) n++; add(0, n); }
+            if (ins[k].leader) {
+                int n = 1; while (k + n < N && !ins[k + n].leader && n < 4000) n++;
+                add(0, n);
+                // and where: one number for every 64 bytes of the game's code (ps3/src/runtime.cpp writes them to a file)
+                if (ins[k].at < 0x80663000u) {
+                    const u32 to = 0x81890000u + ((ins[k].at - 0x80004000u) >> 6) * 4; const int lo = int16_t(to), hi = int((to - u32(lo)) >> 16), keep = ctx::BASE + 0x640;
+                    buf.push_back({Df(62, 3, 13, keep), 0, 0}); buf.push_back({Df(14, 3, 0, 0), 0, 0}); buf.push_back({Df(25, 3, 3, hi), 0, 0});
+                    buf.push_back({Df(32, 2, 3, lo), 0, 0}); buf.push_back({Df(14, 2, 2, n), 0, 0}); buf.push_back({Df(36, 2, 3, lo), 0, 0}); buf.push_back({Df(58, 3, 13, keep), 0, 0});
+                }
+            }
             for (int q = 1; q < int(sizeof kinds / sizeof *kinds); q++) { auto a = count.find(kinds[q]); auto b = before.find(kinds[q]); int n = (a == count.end() ? 0 : a->second) - (b == before.end() ? 0 : b->second); if (n > 0) add(q, n); }
             buf.insert(buf.end(), made.begin(), made.end());
         }

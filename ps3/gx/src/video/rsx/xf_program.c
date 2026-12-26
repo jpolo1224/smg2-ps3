@@ -445,26 +445,28 @@ static void emit_channel(VPEmitter *e, const GXState *g, unsigned chan,
  * this is a divide by one, exact and invisible. Dolphin divides unconditionally
  * in the pixel shader for the same reason.
  *
- * Per vertex rather than per fragment, which is the one place this differs
- * from the hardware. The two agree exactly whenever q is constant across a
- * primitive, and they differ by the usual affine-versus-perspective error when
- * it is not. The trade is deliberate: the fragment unit is the one with the
- * register cliff this whole backend is designed around, and an unconditional
- * per-fragment divide would cost two fragment instructions on every texture
- * fetch in the game -- including the 174,014 title-screen fetches whose q is
- * exactly 1. If a reflective surface ever looks subtly skewed, this is the
- * line to revisit; the exact fix is an RCP and a MUL in tev_program.c's fetch.
+ * Per vertex for a matrix of two rows, where q is 1. A matrix of three rows
+ * is how a title lays a picture of the screen over a surface (the mirror image
+ * in a lake), and there q changes from corner to corner: divided per vertex the
+ * picture bends at every edge of the surface's triangles. Those keep q in w
+ * and the fragment program divides (tev_program.c, g_tev_proj_coords).
  *
  * q == 0 divides by one instead, which is what the hardware does and what
  * Dolphin reproduces. SEQ gives that without a branch: it produces 1 exactly
  * when q is zero, and adding it leaves every other q alone. */
-static void emit_project(VPEmitter *e, unsigned reg)
+static void emit_project(VPEmitter *e, unsigned reg, int later)
 {
     vp_emit_vec(e, VP_VEC_SEQ, XR_TMP2, 0, VP_MASK_X, 0,
                 vp_swizzle(vp_temp(reg), 2, 2, 2, 2), vp_zero_src(), vp_none());
     vp_emit_vec(e, VP_VEC_ADD, XR_TMP2, 0, VP_MASK_X, 0,
                 vp_swizzle(vp_temp(reg), 2, 2, 2, 2), vp_temp(XR_TMP2),
                 vp_none());
+    if (later) {
+        vp_emit_vec(e, VP_VEC_MOV, reg, 0, VP_MASK_W, 0,
+                    vp_swizzle(vp_temp(XR_TMP2), 0, 0, 0, 0), vp_none(), vp_none());
+        emit_set_one(e, reg, VP_MASK_Z);
+        return;
+    }
     vp_emit_sca(e, VP_SCA_RCP, XR_TMP2, 0, VP_MASK_Y, 0,
                 vp_swizzle(vp_temp(XR_TMP2), 0, 0, 0, 0));
     vp_emit_vec(e, VP_VEC_MUL, reg, 0, VP_MASK_X | VP_MASK_Y, 0,
@@ -550,7 +552,7 @@ static void emit_texgen(VPEmitter *e, const GXState *g, unsigned n,
     emit_set_one(e, XR_TCRES, VP_MASK_W | (rows == 3 ? 0u : VP_MASK_Z));
 
     if (!dual) {
-        emit_project(e, XR_TCRES);
+        emit_project(e, XR_TCRES, rows == 3u);
         vp_emit_vec(e, VP_VEC_MOV, VP_OUT_TEX(n), 1, VP_MASK_ALL, 0,
                     vp_temp(XR_TCRES), vp_none(), vp_none());
         return;
@@ -571,7 +573,7 @@ static void emit_texgen(VPEmitter *e, const GXState *g, unsigned n,
                          mirror ? xf_rows_fixed(XFM_POST + (post & 0x3Fu))
                                 : xf_rows_fixed(XF_CONST_POSTMTX(n)), 3);
     emit_set_one(e, XR_TMP, VP_MASK_W);
-    emit_project(e, XR_TMP);
+    emit_project(e, XR_TMP, rows == 3u);
     vp_emit_vec(e, VP_VEC_MOV, VP_OUT_TEX(n), 1, VP_MASK_ALL, 0,
                 vp_temp(XR_TMP), vp_none(), vp_none());
     *post_used |= 1u << n;
@@ -922,6 +924,18 @@ int xf_generate(const GXState *g, VPEmitter *e, XFProgramInfo *info)
 }
 
 /* ------------------------------------------------------------------ */
+
+/* The coordinates whose divide by q is left to the fragment program. */
+unsigned xf_projected_coords(const GXState *g)
+{
+    unsigned n, mask = 0;
+    if (!(g_gx_state_mask & GX_STATE_TEXGEN)) return 0;
+    for (n = 0; n < g->xf.num_texgens && n < GX_NUM_TEXCOORD; n++) {
+        const u32 info = g->xf.mem[0x1040 + n];
+        if (TG_PROJ(info) && TG_TYPE(info) != 2 && TG_TYPE(info) != 3) mask |= 1u << n;
+    }
+    return mask;
+}
 
 u64 xf_state_hash(const GXState *g)
 {

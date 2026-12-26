@@ -43,11 +43,17 @@ unsigned line() {  // of 525
 }
 // ---- the sound output: a block played, the next one wanted
 bool s_playing; uint32_t s_from, s_bytes;
+constexpr uint32_t MOST_LATE = 60; uint32_t s_lost;
 void blocks() {
     const uint32_t n = s_blocks.load();
     if (n == s_blockSeen) return;
-    s_blockSeen = n;
-    if (!s_playing) return;
+    if (!s_playing) { s_blockSeen = n; return; }
+    // While the game's movie player works out a picture it takes no interrupt for tens of milliseconds. The blocks that came
+    // due in that time follow one by one, each when the game is through with the one before: the ring in sound.cpp has some
+    // in hand, and a movie goes by how much of its sound was played.
+    if ((s_dsp[5] & 0x18) == 0x18 || (s_dsp[5] & 0x180) == 0x180) return;
+    if (n - s_blockSeen > MOST_LATE) { s_lost += n - s_blockSeen - MOST_LATE; s_blockSeen = n - MOST_LATE; }
+    s_blockSeen++;
     if (s_bytes && inRam(s_from, s_bytes)) sound_push(ram(s_from), s_bytes);
     s_from = cached(uint32_t(s_dsp[0x18]) << 16 | s_dsp[0x19]); s_bytes = (s_dsp[0x1B] & 0x7FFFu) * 32;
     s_dsp[5] |= 8;
@@ -96,14 +102,15 @@ void hw_start() {
     pthread_t t; if (pthread_create(&t, nullptr, clock, nullptr)) ps3_fatal("cannot start the clock");
 }
 static uint32_t raised() {
+    if (dsp_frame()) s_dsp[5] |= 0x80;  // before the next block: the game's library starts on a list only when the last is done
     fields(); blocks(); uint32_t c = 0;
     for (int i = 0; i < 4; i++) if ((s_vi[0x18 + 2 * i] & 0x9000) == 0x9000) c |= 0x100;
-    if (dsp_frame()) s_dsp[5] |= 0x80;
     if ((s_dsp[5] & 0x18) == 0x18 || (s_dsp[5] & 0x60) == 0x60 || (s_dsp[5] & 0x180) == 0x180) c |= 0x40;
     for (int i = 0; i < 3; i++) if ((s_exi[5 * i] & 0xC) == 0xC) c |= 0x10;
     if (ipc_wants()) c |= 0x4000;
     return c | gx::causes();
 }
+uint32_t hw_blocks_lost() { return s_lost; }
 uint32_t hw_causes() { return raised() & s_pi[1]; }
 uint32_t hw_read(uint32_t a, unsigned n) {
     if (gx::owns(a)) return gx::read(a, n);

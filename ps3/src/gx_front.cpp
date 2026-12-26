@@ -14,10 +14,11 @@
 #include <sys/stat.h>
 #include <sysutil/sysutil.h>
 #include <unistd.h>
+uint32_t hw_blocks_lost();                // hw.cpp
 
 uint64_t kernel_idle(), dsp_frames();
 void ps3_free_memory(unsigned* system, unsigned* own);
-extern "C" uint32_t g_narrow_pictures, g_narrow_changes; extern "C" volatile int rsx_hold_flips; extern "C" volatile uint32_t g_flips_lost; extern "C" uint64_t g_rsx_behind_ticks; extern "C" uint32_t g_rsx_behind_count, g_rsx_behind_long;
+extern "C" int g_pixel_report; extern "C" uint32_t g_narrow_pictures, g_narrow_changes; extern "C" volatile int rsx_hold_flips; extern "C" volatile uint32_t g_flips_lost; extern "C" uint64_t g_rsx_behind_ticks; extern "C" uint32_t g_rsx_behind_count, g_rsx_behind_long;
 extern "C" {
 void spu_vtx_health(uint32_t* left_out, uint32_t* first4, uint32_t* one_by_one, uint32_t* odd);
 struct GxSink {  // the same table as in ps3/gx/src/platform/ps3/renderer_glue.c
@@ -45,6 +46,9 @@ extern uint64_t g_ring_wraps, g_kept_hits, g_kept_made, g_kept_changed, g_kept_f
 extern uint64_t g_ppu_draws, g_ppu_verts, g_spu_too_big;
 extern uint32_t g_keep_used;
 void gx_render_texture_cost(char* out, unsigned n);
+void gx_render_left(char* to, unsigned size);
+void gx_render_why(char* to, unsigned size, double pictures);
+void vram_state(uint32_t out[4]);
 extern uint64_t g_sg_count, g_sg_ticks[4];
 extern int g_light_report;
 extern "C" void (*g_fp_say)(const char*, ...); extern int g_ftrace_arm; extern uint32_t g_ftrace_from, g_draw_skip_min, g_draw_skip_max, g_draw_info_idx, g_draw_info_minv, g_draw_info_tex; extern int g_draw_info_arm; int gx_render_dump_copy(unsigned index, void (*say)(const char*, ...));
@@ -255,6 +259,19 @@ void loadBp(uint32_t w) {
 bool joinable(uint8_t op) { const uint8_t k = op & 0xF8; return k == 0x80 || k == 0x88 || k == 0x90 || k == 0x98 || k == 0xA0; }
 uint32_t indices(uint8_t op, uint32_t n) { switch (op & 0xF8) { case 0x90: return n / 3 * 3; case 0x98: case 0xA0: return n >= 3 ? (n - 2) * 3 : 0; default: return n / 4 * 6; } }
 
+// The last commands read, for the log when one is not known: then the size of one before it was wrong
+struct Seen { const uint8_t* at; uint32_t n, size; uint8_t op, a; } s_seen[16]; unsigned s_seenN;
+constexpr bool SEES = false;  // when commands get lost: remember the last ones
+inline void saw(const uint8_t* at, uint8_t op, uint8_t a, uint32_t n, uint32_t size) { if (SEES) s_seen[s_seenN++ & 15] = {at, n, size, op, a}; }
+void lost(const uint8_t* start, const uint8_t* p, const uint8_t* end, bool list) {
+    static unsigned times = 0; if (times >= 3 || s_unknown >= 8) return; times++;
+    ps3_log("[gx] lost at %p (%s, begins at %p), corners %08x %08x\n", (const void*)p, list ? "a list" : "the stream", (const void*)start, unsigned(s_vcdLo), unsigned(s_vcdHi));
+    for (unsigned i = 0; i < 8; i++) if (s_sizeKnown >> i & 1) ps3_log("[gx]   format %u: %08x %08x %08x, %u bytes\n", i, unsigned(s_vatA[i]), unsigned(s_vatB[i]), unsigned(s_vatC[i]), unsigned(s_size[i]));
+    for (unsigned i = 0; i < 16; i++) { const Seen& e = s_seen[(s_seenN + i) & 15]; ps3_log("[gx]   %p: %02x %02x, %u of %u\n", (const void*)e.at, e.op, e.a, unsigned(e.n), unsigned(e.size)); }
+    const uint8_t* q = p - start > 160 ? p - 160 : start;
+    for (; q < end && q < p + 64; q += 32) { char line[72]; unsigned k = 0; for (unsigned i = 0; i < 32 && q + i < end; i++) k += unsigned(snprintf(line + k, 4, "%02x", q[i])); ps3_log("[gx]   %p %s\n", (const void*)q, line); }
+}
+
 // Reads whole commands; what is left of one that has not arrived in full waits for the next turn.
 size_t parse(const uint8_t* const start, size_t n, bool list) {
     const uint8_t *p = start, *const end = start + n;
@@ -266,7 +283,8 @@ size_t parse(const uint8_t* const start, size_t n, bool list) {
             before();
             const unsigned vat = op & 7; const uint32_t count = rd<uint16_t>(p + 1), size = vertexSize(vat);
             const size_t total = 3 + size_t(count) * size;
-            if (!size && count) { s_unknown++; p += 3; continue; }
+            saw(p, op, 0, count, size);
+            if (!size && count) { lost(start, p, end, list); s_unknown++; p += 3; continue; }
             if (have < total) break;
             if (list && count && joinable(op)) {  // the strips of one shape go over together
                 const uint8_t *q = p + total, *stop = q; uint32_t prims = 1, corners = count, index = indices(op, count);
@@ -284,11 +302,12 @@ size_t parse(const uint8_t* const start, size_t n, bool list) {
         }
         switch (op) {
             case 0x00: case 0x44: case 0x48: p++; continue;
-            case 0x08: if (have < 6) goto out; before(); loadCp(p[1], rd<uint32_t>(p + 2)); p += 6; continue;
+            case 0x08: if (have < 6) goto out; saw(p, op, p[1], 1, rd<uint32_t>(p + 2)); before(); loadCp(p[1], rd<uint32_t>(p + 2)); p += 6; continue;
             case 0x10: {
                 if (have < 5) goto out;
                 const uint32_t head = rd<uint32_t>(p + 1); const unsigned count = (head >> 16 & 15) + 1;
                 if (have < 5 + count * 4) goto out;
+                saw(p, op, 0, count, head);
                 before();
                 uint32_t v[16]; std::memcpy(v, p + 5, count * 4);
                 s_sink->load_xf(s_sink->ctx, uint16_t(head), v, count);
@@ -305,6 +324,7 @@ size_t parse(const uint8_t* const start, size_t n, bool list) {
                 if (have < 9) goto out;
                 before();
                 const uint32_t a = rd<uint32_t>(p + 1) | 0x80000000u, size = rd<uint32_t>(p + 5);
+                saw(p, op, 0, size, a);
                 p += 9;
                 if (list) { s_unknown++; continue; }
                 s_lists++;
@@ -313,8 +333,9 @@ size_t parse(const uint8_t* const start, size_t n, bool list) {
                 parse(reinterpret_cast<const uint8_t*>(uintptr_t(a)), size, true);
                 continue;
             }
-            case 0x61: if (have < 5) goto out; loadBp(rd<uint32_t>(p + 1)); p += 5; continue;
+            case 0x61: if (have < 5) goto out; saw(p, op, p[1], 1, rd<uint32_t>(p + 1)); loadBp(rd<uint32_t>(p + 1)); p += 5; continue;
             default:
+                lost(start, p, end, list);
                 if (s_unknown++ < 8) ps3_log("[gx] unknown command %02x %s, after %llu drawn\n", op, list ? "in a display list" : "in the stream", (unsigned long long)s_draws);
                 p++; continue;
         }
@@ -374,19 +395,23 @@ void housekeeping() {
         if (n0 && n) ps3_log("[gx] an average picture: %.1f ms, %.1f waiting for the game, %.1f for the SPUs (%.1f before the game goes on), %.1f for the RSX to read on, %.1f for a free buffer, %.0f runs of commands\n",
             double(now[0] - was[0]) / 79800.0 / double(n), double(now[1] - was[1]) / 79800.0 / double(n), double(now[2] - was[2]) / 79800.0 / double(n), double(now[6] - was[6]) / 79800.0 / double(n),
             double(now[3] - was[3]) / 79800.0 / double(n), double(now[4] - was[4]) / 79800.0 / double(n), double(now[5] - was[5]) / double(n));
+        { uint32_t v[4]; vram_state(v); ps3_log("[gx] graphics memory: %u KB in %u pieces, %u KB free, the largest %u KB\n", unsigned(v[0]), unsigned(v[3]), unsigned(v[1]), unsigned(v[2])); }
         char cost[256]; gx_render_texture_cost(cost, sizeof cost); ps3_log("[gx] textures in these ten seconds: %s\n", cost);
         static uint64_t kept[4]; const uint64_t k[4] = {g_kept_hits, g_kept_made, g_kept_changed, g_spu_jobs};
-        if (n0 && n) ps3_log("[gx] shapes a picture: %.0f drawn as they were, %.0f converted jobs; %llu newly kept, %llu had changed; %u KB kept, begun again %llu times\n",
+        if (n0 && n) { char why[500]; gx_render_why(why, sizeof why, double(n)); ps3_log("[gx] converted a picture: %s\n", why); }
+        if (n0 && n) ps3_log("[gx] shapes a picture: %.0f drawn as they were, %.0f converted jobs; in ten seconds %llu newly kept, %llu had changed; %u KB kept, begun again %llu times\n",
             double(k[0] - kept[0]) / double(n), double(k[3] - kept[3]) / double(n), (unsigned long long)(k[1] - kept[1]), (unsigned long long)(k[2] - kept[2]), g_keep_used >> 10, (unsigned long long)g_kept_full);
         static uint64_t ppu[3]; const uint64_t q[3] = {g_ppu_draws, g_ppu_verts, g_spu_too_big};
         if (n0 && n) ps3_log("[gx] left to the main processor a picture: %.1f shapes, %.0f points; %.1f shapes were more than one job\n", double(q[0] - ppu[0]) / double(n), double(q[1] - ppu[1]) / double(n), double(q[2] - ppu[2]) / double(n));
         std::memcpy(ppu, q, sizeof ppu);
+        { char left[400]; gx_render_left(left, sizeof left); if (left[0]) ps3_log("[gx] their formats:%s\n", left); }
         std::memcpy(kept, k, sizeof kept);
         std::memcpy(was, now, sizeof was); n0 = frames;
     }
+    { static uint64_t n0; if (n0) ps3_report_counts(double(frames - n0)); n0 = frames; }
     {
         static uint64_t idle, time; const uint64_t i = kernel_idle(); static uint64_t sounds; const uint64_t f = dsp_frames();
-        if (time) ps3_log("[gx] the game's side: %.0f%% of the time at work, %.1f blocks of sound a second\n", 100.0 - 100.0 * double(i - idle) / double(t - time), double(f - sounds) * 79800000.0 / double(t - time));
+        if (time) ps3_log("[gx] the game's side: %.0f%% of the time at work, %.1f blocks of sound a second, %u lost so far\n", 100.0 - 100.0 * double(i - idle) / double(t - time), double(f - sounds) * 79800000.0 / double(t - time), unsigned(hw_blocks_lost()));
         idle = i; time = t; sounds = f;
     }
     { static uint64_t left; if (s_skip.count != left) ps3_log("[gx] %llu pictures left out to keep the game at its speed\n", (unsigned long long)(s_skip.count - left)); left = s_skip.count; }
@@ -402,6 +427,7 @@ void housekeeping() {
     }
     s_slow = {}; s_over20 = s_over30 = 0;
     if (!std::remove("/dev_hdd0/game/" PS3_ID "/USRDIR/debug/light.txt")) g_light_report = 1;
+    if (!std::remove(PS3_USRDIR "/debug/pixels.txt")) g_pixel_report = 1;
     static unsigned reports;
     if (reports++ < 6 || reports % 30 == 0) { mkw_renderer_stats(text, sizeof text); ps3_log("%s\n", text); }
     report = t; shown = frames;

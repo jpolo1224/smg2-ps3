@@ -34,6 +34,7 @@
 #include <unistd.h>
 
 #include <rsx/rsx.h>
+#include "vram.h"
 #include <ppu-asm.h>
 #include <sysutil/video.h>
 

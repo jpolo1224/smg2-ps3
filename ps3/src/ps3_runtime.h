@@ -7,6 +7,7 @@
 #define PS3_ID "STEST0002"
 #endif
 #define PS3_USRDIR "/dev_hdd0/game/" PS3_ID "/USRDIR"
+void ps3_report_counts(double pictures);
 void ps3_log(const char* format, ...) __attribute__((format(printf, 1, 2)));
 [[noreturn]] void ps3_quit(const char* why);   // back to the console's own menu
 [[noreturn]] void ps3_fatal(const char* format, ...) __attribute__((format(printf, 1, 2)));

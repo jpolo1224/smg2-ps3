@@ -14,6 +14,21 @@
 #include "tev_program.h"
 
 extern unsigned g_tev_intensity_maps;
+unsigned g_tev_proj_coords;     /* coordinates that come undivided, with q in w */
+
+/* Interpolated coordinate `c`; one with a q of its own is divided into `reg`. */
+static FPSrc coord_input(FPEmitter *e, unsigned c, unsigned reg)
+{
+    if (!(g_tev_proj_coords >> c & 1u))
+        return fp_input(FP_IN_TEX(c));
+    fp_emit(e, FP_OP_RCP, reg, FP_MASK_W, FP_PREC_FP32, 0,
+            fp_swizzle(fp_input(FP_IN_TEX(c)), 3, 3, 3, 3), fp_none(), fp_none());
+    fp_emit(e, FP_OP_MUL, reg, FP_MASK_X | FP_MASK_Y, FP_PREC_FP32, 0,
+            fp_input(FP_IN_TEX(c)), fp_swizzle(fp_temp(reg), 3, 3, 3, 3), fp_none());
+    fp_emit(e, FP_OP_MOV, reg, FP_MASK_Z | FP_MASK_W, FP_PREC_FP32, 0,
+            fp_imm(1.0f, 1.0f, 1.0f, 1.0f), fp_none(), fp_none());
+    return fp_temp(reg);
+}
 #include "gx_features.h"
 
 #include <string.h>
@@ -731,7 +746,7 @@ static void emit_ind_fetches(FPEmitter *e, const BPState *bp, unsigned lookups)
             continue;
         map   = bp->ind_stage[i].map & 7u;
         coord = ind_lookup_coord(bp, i);
-        c = fp_input(FP_IN_TEX(coord));
+        c = coord_input(e, coord, TEV_REG_IND(i));
         /* The lookup's own coordinate is divided by a power of two first,
          * which is how a title samples a small distortion map with a
          * coordinate generated for a much larger surface texture. */
@@ -863,7 +878,7 @@ static FPSrc emit_ind_coord(FPEmitter *e, const BPState *bp, unsigned n,
     const BPTevStage *st = &bp->tev[n];
     const BPTevIndirect *ti = &bp->tevind[n];
     const BPTexture *tx = &bp->tex[st->tex_map & 7u];
-    FPSrc uv = fp_input(FP_IN_TEX(st->tex_coord & 7u));
+    FPSrc uv = coord_input(e, st->tex_coord & 7u, TEV_REG_PUV);
     float tw = tx->width  ? (float)tx->width  : 1.0f;
     float th = tx->height ? (float)tx->height : 1.0f;
     float mod_s = ind_wrap_modulus(ti->wrap_s);
@@ -1226,8 +1241,12 @@ int tev_generate(const BPState *bp, FPEmitter *e, TevProgramInfo *info)
         /* The indirect unit runs whether or not the stage samples anything:
          * it can still produce the alpha bump, and it still carries the
          * coordinate forward for a later stage to add to. */
+        const u32 modes = bp->tex[st->tex_map & 7u].mode0;
+        const int by_fetch = !plan.live && (g_tev_proj_coords >> (st->tex_coord & 7u) & 1u) &&
+                             (modes & 3u) != 1u && (modes >> 2 & 3u) != 1u;   /* the fetch itself divides */
         FPSrc coord = plan.live ? emit_ind_coord(e, bp, i, &plan)
-                                : fp_input(FP_IN_TEX(st->tex_coord & 7u));
+                    : by_fetch || !st->tex_enable ? fp_input(FP_IN_TEX(st->tex_coord & 7u))
+                                : coord_input(e, st->tex_coord & 7u, TEV_REG_TMP0);
         FPSrc ras;
         u32 words_before = e->used;
         TevStageSrc src;
@@ -1286,7 +1305,7 @@ int tev_generate(const BPState *bp, FPEmitter *e, TevProgramInfo *info)
                 coord = fp_temp(TEV_REG_TMP0);
             }
 
-            fp_emit_tex(e, FP_OP_TEX, TEV_REG_TEX, FP_MASK_ALL, FP_PREC_FP32, 0,
+            fp_emit_tex(e, by_fetch ? FP_OP_TXP : FP_OP_TEX, TEV_REG_TEX, FP_MASK_ALL, FP_PREC_FP32, 0,
                         st->tex_map & 7u, coord);
             if (g_tev_show_mode == 2 && i == 0)   /* diagnostic: keep stage 0's sample */
                 fp_emit(e, FP_OP_MOV, 14, FP_MASK_ALL, FP_PREC_FP32, 0,
@@ -1522,6 +1541,7 @@ u64 tev_state_hash(const BPState *bp)
 
     MIX(stages);
     MIX(g_tev_intensity_maps);
+    MIX(g_tev_proj_coords);
     MIX(g_tev_show_mode);
     {   unsigned k9;
         MIX(tev_writes_const_alpha(bp, &k9) ? 0x100u | k9 : 0u);
@@ -1620,15 +1640,8 @@ u64 tev_state_hash(const BPState *bp)
         }
     }
 
-    /* Alpha test is compiled into the program (a KIL), so it belongs to the
-     * key. Depth and blend state do not -- they are pipeline configuration the
-     * same program runs under, and including them would multiply the cache for
-     * no benefit. */
-    MIX(bp->alpha_test.comp0);
-    MIX(bp->alpha_test.comp1);
-    MIX(bp->alpha_test.logic);
-    MIX(bp->alpha_test.ref0);
-    MIX(bp->alpha_test.ref1);
+    /* Alpha test, depth and blending are state the same program runs under, so
+     * none of them is mixed in. */
 
     #undef MIX
     return h;

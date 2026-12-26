@@ -326,7 +326,34 @@ static uint32_t attr_pos(const SpuVtxJob *j, unsigned want)
 static uint16_t local_base[SPU_VTX_MAX_ATTRS];
 static uint8_t  gather[SPU_VTX_MAX_ATTRS];
 /* Staging for the one-element fallback above; 128-aligned for the MFC. */
-static uint8_t  elem_buf[512] __attribute__((aligned(128)));    /* an element (255 bytes at most) in whole lines */
+/* What a shape needs of an array can lie too far apart for the window: then the
+ * array is read in pieces of up to 384 bytes, and the last 64 pieces are kept.
+ * One element at a time was one transfer for each corner's position, normal and
+ * so on, and a strip's neighbours are neighbours in the arrays too. */
+#define PIECES      64u
+#define PIECE_BYTES 512u
+static uint8_t  piece_buf[PIECES][PIECE_BYTES] __attribute__((aligned(128)));
+static uint32_t piece_tag[PIECES];                  /* attribute and piece, 0: nothing */
+static uint16_t piece_skew[PIECES];
+static const uint8_t piece_none[256] __attribute__((aligned(16)));
+static const uint8_t *far_element(const SpuVtxJob *j, unsigned a, uint32_t idx)
+{
+    const SpuVtxAttr *at = &j->attr[a];
+    const uint32_t stride = at->stride;
+    const uint32_t sh = stride <= 24u ? 4u : stride <= 48u ? 3u : stride <= 96u ? 2u : stride <= 192u ? 1u : 0u;
+    const uint32_t piece = idx >> sh, tag = (a + 1u) << 24 | piece, off = (piece << sh) * stride;
+    const uint32_t at_set = (piece + a * 21u) & (PIECES - 1u);
+    if (piece_tag[at_set] != tag) {
+        uint32_t n = stride << sh;
+        if (off >= j->window_len[a]) return piece_none;
+        if (n > j->window_len[a] - off) n = j->window_len[a] - off;
+        piece_skew[at_set] = (uint16_t)dma_get_window(piece_buf[at_set], at->array_ea + off, n, TAG_IN);
+        dma_wait(TAG_IN);
+        piece_tag[at_set] = tag;
+        st_gather++; st_gather_all++; st_gather_odd += ((uint32_t)(at->array_ea + off) & 15u) != 0;
+    }
+    return piece_buf[at_set] + piece_skew[at_set] + (idx - (piece << sh)) * stride;
+}
 
 /* A job's primitives in stream order: one headerless primitive for a plain
  * job, `prims` commands for a run. NOP padding between commands is skipped. */
@@ -450,16 +477,7 @@ static void decode_vertex(const SpuVtxJob *j, const uint8_t *vp, float *ov, int 
             sp += (at->mode == SVM_IDX8) ? 1u : 2u;
             idx -= local_base[a];
             if (gather[a]) {
-                /* Window did not fit: fetch this one element. Slow,
-                 * and correct, and it happens on the consumer that
-                 * has time to spare rather than on the PPE. */
-                /* elements lie at any address: whole lines, like the rest */
-                const uint32_t skew = dma_get_window(elem_buf, at->array_ea +
-                        ((uint32_t)local_base[a] + idx) * at->stride,
-                        at->stride, TAG_IN);
-                dma_wait(TAG_IN);
-                src = elem_buf + skew;
-                st_gather++; st_gather_all++; st_gather_odd += (((uint32_t)at->array_ea + ((uint32_t)local_base[a] + idx) * at->stride) & 15u) != 0;
+                src = far_element(j, a, (uint32_t)local_base[a] + idx);
             } else {
                 src = window_buf + window_off[a] + idx * at->stride;
             }
@@ -517,8 +535,8 @@ static void decode_vertex(const SpuVtxJob *j, const uint8_t *vp, float *ov, int 
  * quadword load, a shuffle that places the components in word slots with
  * their sign, and a convert. A vertex is written as four quadword stores.
  *
- * It covers every format the protocol can express; only a job whose index
- * window did not fit (gather[]) still takes the scalar path. */
+ * It covers every format the protocol can express, and arrays that did not
+ * fit the window too (far_element). */
 typedef struct {
     const uint8_t *base;   /* indexed: element 0 of the array as fetched */
     vec_float4 scale;
@@ -526,6 +544,7 @@ typedef struct {
     uint16_t soff;         /* the attribute's offset within a vertex */
     uint16_t stride;
     uint8_t  kind, mode, fmt, count;
+    uint8_t  far, attr;    /* too spread for the window: far_element() */
 } PlanAttr;
 
 static PlanAttr plan[SPU_VTX_MAX_ATTRS];
@@ -652,8 +671,7 @@ static int plan_job(const SpuVtxJob *j)
         unsigned n;
         if (at->kind == SVA_END)
             break;
-        if (gather[a])
-            return 0;
+        pa->far = gather[a]; pa->attr = (uint8_t)a;
         pa->kind = at->kind; pa->mode = at->mode; pa->fmt = at->fmt;
         pa->count = at->count; pa->soff = (uint16_t)off; pa->stride = at->stride;
         n = at->count > 3u ? 3u : at->count;
@@ -677,7 +695,7 @@ static int plan_job(const SpuVtxJob *j)
     return 1;
 }
 
-static void decode_vertex_fast(const uint8_t *vp, vec_float4 *out, int skinning)
+static void decode_vertex_fast(const SpuVtxJob *j, const uint8_t *vp, vec_float4 *out, int skinning)
 {
     vec_float4 pos = spu_splats(0.0f), nrm = {0.0f, 0.0f, 1.0f, 0.0f};
     vec_float4 tex[4];
@@ -697,7 +715,7 @@ static void decode_vertex_fast(const uint8_t *vp, vec_float4 *out, int skinning)
             continue;
         if (pa->mode != SVM_DIRECT) {
             uint32_t idx = pa->mode == SVM_IDX8 ? src[0] : ((uint32_t)src[0] << 8 | src[1]);
-            src = pa->base + idx * pa->stride;
+            src = pa->far ? far_element(j, pa->attr, idx) : pa->base + idx * pa->stride;
         }
         switch (pa->kind) {
         case SVA_POS: pos = comps(src, pa); break;
@@ -733,6 +751,7 @@ static void run_job(const SpuVtxJob *j)
     PrimWalk w;
     PrimSpan ps;
 
+    for (a = 0; a < PIECES; a++) piece_tag[a] = 0;
     stream_len = run ? j->stream_bytes : (uint32_t)j->vert_count * j->vert_size;
     if (stream_len > sizeof stream_buf - 128u)
         stream_len = sizeof stream_buf - 128u;
@@ -750,6 +769,7 @@ static void run_job(const SpuVtxJob *j)
             uint32_t mn = 0xFFFFFFFFu, mx = 0, span, need, off, ao, v2;
             window_off[a] = 0; local_base[a] = 0; gather[a] = 0;
             if (at->mode == SVM_DIRECT || at->kind == SVA_END) continue;
+            if (at->kind == SVA_COL1 || at->kind >= SVA_TEX0 + 4) continue;   /* nobody reads them */
 
             ao = attr_pos(j, a);
             prim_walk_init(&w, j, stream_buf + stream_skew);
@@ -816,7 +836,7 @@ static void run_job(const SpuVtxJob *j)
                 nidx = emit_indices(ps.op, j->idx_first + done, ps.n, nidx);
             for (v = 0; v < ps.n; v++) {
                 if (fast)
-                    decode_vertex_fast(ps.vp + v * j->vert_size, (vec_float4 *)ov, skinning);
+                    decode_vertex_fast(j, ps.vp + v * j->vert_size, (vec_float4 *)ov, skinning);
                 else
                     decode_vertex(j, ps.vp + v * j->vert_size, ov, skinning);
                 ov += SPU_RV_FLOATS;

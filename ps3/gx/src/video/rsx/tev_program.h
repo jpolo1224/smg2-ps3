@@ -143,6 +143,7 @@ typedef enum {
 #define TEV_REG_COORD  9u           /* the coordinate a stage samples with */
 #define TEV_REG_IND(n) (10u + (n))  /* 10..13: the four indirect samples   */
 #define TEV_REG_ICRD   14u          /* the sample as three signed numbers  */
+#define TEV_REG_PUV    16u          /* a coordinate after its divide by q  */
 #define TEV_REG_BUMP   15u          /* the indirect unit's alpha bump      */
 #define TEV_REG_COUNT_IND 16
 

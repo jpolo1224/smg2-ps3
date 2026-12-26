@@ -22,6 +22,7 @@
 
 #include <string.h>
 #include <rsx/rsx.h>
+#include "vram.h"
 
 extern gcmContextData *rsx_context(void);
 

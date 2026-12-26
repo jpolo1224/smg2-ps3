@@ -269,7 +269,7 @@ u32 g_keep_used;
 static void keep_init(void)
 {
     u32 mb;
-    for (mb = 8; mb >= 2 && !s_keep; mb /= 2) {
+    for (mb = 24; mb >= 2 && !s_keep; mb /= 2) {   /* a level of this game is 100,000 corners and more to a picture */
         s_keep = (u8 *)memalign(1024 * 1024, mb << 20);
         if (s_keep && gcmMapMainMemory(s_keep, mb << 20, &s_keep_off) != 0) { free(s_keep); s_keep = NULL; }
         if (s_keep) s_keep_bytes = mb << 20;

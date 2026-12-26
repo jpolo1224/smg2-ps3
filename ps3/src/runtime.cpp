@@ -57,7 +57,7 @@ bool ps3_map_memory() {
     uint32_t got = 0;
     // 512 MB of addresses that start at a multiple of 2 GB: only 0x80000000 fits
     { lv2syscall4(330, 0x20000000, 0x400 | 0xF, 0x80000000u, uint64_t(uintptr_t(&got))); if (int32_t(p1) || got != 0x80000000u) { ps3_log("[ps3] no addresses at 0x80000000: %x, got %x\n", unsigned(p1), unsigned(got)); return false; } }
-    return share(0x80000000u, 24u << 20) && share(0x90000000u, 64u << 20) && share(0x9C000000u, 6u << 20);  // the last: gx_front.cpp
+    return share(0x80000000u, 25u << 20) /* the last one is for counting: ps3_report_counts */ && share(0x90000000u, 64u << 20) && share(0x9C000000u, 6u << 20);  // the last: gx_front.cpp
 }
 // The word at every place the game's code can jump to holds where that code went.
 void ps3_fill_places(uint32_t from, uint32_t to) {
@@ -110,6 +110,31 @@ void ps3_drain_fifo() {
 }
 
 // ---- the game calls one of our functions
+// only in a program made with LIFT_COUNT=1 (tools/lift): how much the game's code does, where, and what its calls to ours cost
+static inline bool counting() { return at(CTX + 0x600) != 0; }
+struct Cost { uint64_t ticks; uint32_t n; };
+static Cost s_ours[4096], s_traps[4096];
+void ps3_report_counts(double pictures) {
+    if (!counting() || pictures <= 0) return;
+    static uint32_t before[13]; double p[13]; for (int i = 0; i < 13; i++) { const uint32_t v = at(CTX + 0x600 + 4 * i); p[i] = double(v - before[i]) / pictures; before[i] = v; }
+    ps3_log("[count] a picture: %.0f instructions, fifo %.0f + floats %.0f, pairs %.0f, pair loads and stores %.0f, halves %.0f, looked-up jumps %.0f, floats kept %.0f, ours %.0f, addresses %.0f, two registers %.0f, carries %.0f, estimates %.0f\n",
+        p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11], p[12]);
+    for (int kind = 0; kind < 2; kind++) {
+        Cost* c = kind ? s_traps : s_ours; double all = 0, n = 0;
+        for (int i = 0; i < 4096; i++) { all += double(c[i].ticks); n += c[i].n; }
+        ps3_log("[count] %s: %.0f a picture, %.3f ms\n", kind ? "instructions stood in for" : "our functions (with what they wait for)", n / pictures, all / 79800.0 / pictures);
+        for (int k = 0; k < 14; k++) {
+            int best = 0; for (int i = 1; i < 4096; i++) if (c[i].ticks > c[best].ticks) best = i;
+            if (!c[best].ticks) break;
+            ps3_log("[count]   %08x %s: %.1f, %.3f ms\n", unsigned(kind ? T.trap[2 * best] : T.hle[best]), kind ? "" : s_hle[best]->name, c[best].n / pictures, double(c[best].ticks) / 79800.0 / pictures);
+            c[best].ticks = 0;
+        }
+        std::memset(c, 0, sizeof s_ours);
+    }
+    // for tools/profile.py: the number of pictures, then a count for every 64 bytes of code since the last time
+    static unsigned part; char name[96]; snprintf(name, sizeof name, PS3_USRDIR "/debug/profile-%u.bin", part++ % 40);
+    if (FILE* f = std::fopen(name, "wb")) { const float n = float(pictures); std::fwrite(&n, 4, 1, f); std::fwrite(ram(0x81890000u), 1, 0x68000, f); std::fclose(f); std::memset(ram(0x81890000u), 0, 0x68000); ps3_log("[count] profile %u\n", (part - 1) % 40); }
+}
 static uint32_t s_seen[4096 / 32], s_last[16], s_lastN, s_from;
 extern "C" uint32_t ps3_hle_dispatch(uint32_t i, CpuContext* c) {
     ps3_drain_fifo();
@@ -118,7 +143,10 @@ extern "C" uint32_t ps3_hle_dispatch(uint32_t i, CpuContext* c) {
     s_last[s_lastN++ & 15] = i; s_from = c->lr;
     if (i < 4096 && !(s_seen[i / 32] >> (i % 32) & 1)) { s_seen[i / 32] |= 1u << (i % 32); ps3_log("[call] %08x %s (from %08x)\n", unsigned(T.hle[i]), s_hle[i]->name, unsigned(gamePlace(c->lr))); }
     c->pc = T.hle[i];
-    if (!s_hle[i]->run(*c)) return 0;
+    if (counting()) {
+        const uint64_t t = ticks(); const bool back = s_hle[i]->run(*c); s_ours[i % 4096].ticks += ticks() - t; s_ours[i % 4096].n++;
+        if (!back) return 0;
+    } else if (!s_hle[i]->run(*c)) return 0;
     c->pc = host_place(c->pc); if (inRam(c->lr, 4)) c->lr = host_place(c->lr);
     return 1;
 }

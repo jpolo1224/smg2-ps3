@@ -32,6 +32,7 @@ static inline vector float vld_u(const u32 *p)
 #include <stdarg.h>
 #include <stdlib.h>
 #include <rsx/rsx.h>
+#include "vram.h"
 #include <altivec.h>
 
 extern gcmContextData *rsx_context(void);
@@ -860,8 +861,11 @@ static void apply_view_state(gcmContextData *c, const GXState *g)
     const BPState *bp = &g->bp;
     float fw = xf->viewport_scale[0] * 2.0f;
     float fh = xf->viewport_scale[1] * -2.0f;
-    float fx = xf->viewport_offset[0] - 342.0f - xf->viewport_scale[0];
-    float fy = xf->viewport_offset[1] - 342.0f + xf->viewport_scale[1];
+    /* The scissor offset moves the whole picture on its way into the EFB, the
+     * viewport's place as much as the scissor's: a title that draws a small
+     * picture as if at (0,0) puts it in the middle of the EFB this way. */
+    float fx = xf->viewport_offset[0] - 342.0f - xf->viewport_scale[0] - (float)bp->scissor_offset_x;
+    float fy = xf->viewport_offset[1] - 342.0f + xf->viewport_scale[1] - (float)bp->scissor_offset_y;
     float sx = efb_sx_at((int)(fy + 0.5f)), sy = efb_sy();
     int vx, vy, vw, vh, sx0, sy0, sw, sh;
     int ux, uy, uw, uh;             /* the unclipped viewport, surface px */
@@ -2590,12 +2594,15 @@ static int draw_samples_texture(const GXState *g, u32 addr)
 
 static void batch_flush(void);   /* draw batching, below */
 static void light_report_edge(void);
+static void pixel_report_edge(void);
+extern int g_pixel_report;
 
 void gx_render_frame_begin(void)
 {
     batch_flush();
     ftrace_frame_edge();
     light_report_edge();
+    pixel_report_edge();
     /* Frame s_tex_frame's draws are all queued: fence them (see
      * tex_quarantine_reap), then reap what earlier fences released. */
     rsx_fence_emit(s_tex_frame + 1u);
@@ -2836,6 +2843,63 @@ static FpEntry *fragment_program_for_state(const GXState *g, u32 clock)
     return e;
 }
 
+/* Where a picture's pixels go (debug/pixels.txt, gx_front.cpp): for one picture as it is, and one whose depth test lets
+ * everything through, how many pixels each colour program worked on, how long the program is, and when the RSX was
+ * through with it. On a real PS3 the times are what counts; an emulator can only show the pixels. */
+int g_pixel_report;                 /* 1 asked for, 2 a picture as it is, 3 one without the depth test */
+#define PX_MOST 2040u
+static struct { u32 serial, shapes; u16 words, regs; u8 maps, blend, ztest, zwrite, atest; } s_px[PX_MOST];
+static unsigned s_px_n;
+
+static void pixel_mark(const RsxFragProgram *fp, const BPState *bp)
+{
+    gcmContextData *c = rsx_context();
+    if (s_px_n >= PX_MOST) return;
+    if (s_px_n && s_px[s_px_n - 1].serial == fp->serial && s_px[s_px_n - 1].blend == bp->blend.blend_enable &&
+        s_px[s_px_n - 1].ztest == bp->zmode.enable) { s_px[s_px_n - 1].shapes++; return; }
+    if (s_px_n) rsxSetReport(c, GCM_ZPASS_PIXEL_CNT, s_px_n);
+    else { rsxSetClearReport(c, GCM_ZPASS_PIXEL_CNT); rsxSetZPixelCountEnable(c, GCM_TRUE); rsxSetReport(c, GCM_ZPASS_PIXEL_CNT, 0); }
+    memset(&s_px[s_px_n], 0, sizeof s_px[0]);
+    s_px[s_px_n].serial = fp->serial; s_px[s_px_n].words = (u16)fp->words; s_px[s_px_n].regs = (u16)fp->num_regs;
+    s_px[s_px_n].maps = (u8)__builtin_popcount(tev_texmap_mask(bp));
+    s_px[s_px_n].blend = bp->blend.blend_enable; s_px[s_px_n].ztest = bp->zmode.enable; s_px[s_px_n].zwrite = bp->zmode.update_enable;
+    s_px[s_px_n].atest = bp->alpha_test.comp0 != 7 || bp->alpha_test.comp1 != 7; s_px[s_px_n].shapes = 1;
+    s_px_n++;
+}
+
+static void pixel_report_edge(void)
+{
+    if (!g_pixel_report) return;
+    if (g_pixel_report >= 2 && s_px_n) {
+        static struct { u32 serial; u16 words, regs; u8 maps, blend, atest; u32 shapes; u64 pixels, ns; } sum[256];
+        unsigned i, k, n = 0; u64 pixels = 0, work = 0, first, last;
+        gcmContextData *c = rsx_context();
+        rsxSetReport(c, GCM_ZPASS_PIXEL_CNT, s_px_n); rsxSetZPixelCountEnable(c, GCM_FALSE);
+        rsx_wait_idle();
+        first = gcmGetReportDataAddress(0)->timer; last = gcmGetReportDataAddress(s_px_n)->timer;
+        memset(sum, 0, sizeof sum);
+        for (i = 0; i < s_px_n; i++) {
+            const u32 a = gcmGetReportDataAddress(i)->value, b = gcmGetReportDataAddress(i + 1)->value;
+            const u64 t = gcmGetReportDataAddress(i + 1)->timer - gcmGetReportDataAddress(i)->timer;
+            for (k = 0; k < n && !(sum[k].serial == s_px[i].serial && sum[k].blend == s_px[i].blend); k++) { }
+            if (k == 256) continue;
+            if (k == n) { n++; sum[k].serial = s_px[i].serial; sum[k].words = s_px[i].words; sum[k].regs = s_px[i].regs; sum[k].maps = s_px[i].maps; sum[k].blend = s_px[i].blend; sum[k].atest = s_px[i].atest; }
+            sum[k].pixels += b - a; sum[k].shapes += s_px[i].shapes; sum[k].ns += t; pixels += b - a; work += (u64)(b - a) * (s_px[i].words / 4u);
+        }
+        LOG_INFO(LOG_CORE, "PIXELS %s: %u K pixels, %u K steps, %u programs, %u changes, %u x %u, %u us", g_pixel_report == 2 ? "as it is" : "without depth",
+                 (unsigned)(pixels / 1000u), (unsigned)(work / 1000u), n, s_px_n, (unsigned)rsx_efb_width(), (unsigned)rsx_efb_height(), (unsigned)((last - first) / 1000u));
+        for (i = 0; i < n && i < 40u; i++) {
+            unsigned best = i;
+            for (k = i + 1; k < n; k++) if (sum[k].pixels * sum[k].words > sum[best].pixels * sum[best].words) best = k;
+            { __typeof__(sum[0]) t = sum[i]; sum[i] = sum[best]; sum[best] = t; }
+            LOG_INFO(LOG_CORE, "PIXELS   program %u: %u K pixels x %u steps, %u registers, %u textures%s%s, %u shapes, %u us", (unsigned)sum[i].serial, (unsigned)(sum[i].pixels / 1000u),
+                     sum[i].words / 4u, sum[i].regs, sum[i].maps, sum[i].blend ? ", blended" : "", sum[i].atest ? ", cut out" : "", (unsigned)sum[i].shapes, (unsigned)(sum[i].ns / 1000u));
+        }
+    }
+    s_px_n = 0;
+    g_pixel_report = g_pixel_report == 3 ? 0 : g_pixel_report + 1;
+}
+
 /* One picture's lighting in words (debug/light.txt, gx_front.cpp): every kind
  * of material the picture draws, once, with the lights it reads, its texture
  * coordinates, its combiner and where its textures come from. */
@@ -2860,7 +2924,7 @@ static void light_report_edge(void)
         LOG_INFO(LOG_CORE, "LIGHT end, %u materials", s_lr_n);
         for (i = 0; i < EFB_COPY_TARGETS && n < 24; i++) {
             const EfbCopyTarget *t = efb_copy_entry(i);
-            if (!t || !t->valid || t->width != 32 || t->height != 32 || t->fmt != 6 || s_efb_surf[i].serial <= s_lr_serial) continue;
+            if (!t || !t->valid || t->width < 32 || s_efb_surf[i].serial <= s_lr_serial) continue;
             LOG_INFO(LOG_CORE, "LIGHT copy %u = %08x fmt %u", i, (unsigned)t->addr, (unsigned)t->fmt);
             gx_render_dump_copy(i, light_say); n++;
         }
@@ -2878,7 +2942,8 @@ static void light_report(const GXState *g)
     for (i = 0; i < 4; i++) h = h * 31u + x[0x100Au + i];
     if (bp->genmode.num_indstages) h = h * 31u + g_gx_render.draws;     /* the light pictures: every one */
     for (i = 0; i < s_lr_n; i++) if (s_lr_seen[i] == h) return;
-    if (s_lr_n >= 160u) return;
+    if (s_lr_n >= sizeof s_lr_seen / sizeof s_lr_seen[0]) return;
+    if (!bp->genmode.num_indstages && s_lr_n >= 100u) return;
     s_lr_seen[s_lr_n++] = h;
     LOG_INFO(LOG_CORE, "LMAT %u ortho=%u vcd=%08x/%08x mtx=%08x/%08x nchan=%u c0=%08x a0=%08x c1=%08x a1=%08x amb=%08x,%08x mat=%08x,%08x blend=%06x alpha=%06x",
              s_lr_n, g->xf.projection_orthographic, g->parser.cp.vcd_lo, g->parser.cp.vcd_hi, x[0x1018], x[0x1019],
@@ -2903,11 +2968,11 @@ static void light_report(const GXState *g)
     }
     for (i = 0; i < g->xf.num_texgens && i < 8u; i++) {
         const u32 mi = x[i < 4u ? 0x1018 : 0x1019] >> (i < 4u ? 6u + 6u * i : 6u * (i - 4u)) & 0x3Fu;
-        const u32 *r = &x[(mi & 0x3Cu) * 4u];
-        f32 v[8];
-        for (k = 0; k < 8u; k++) { union { u32 u; f32 f; } c; c.u = r[k]; v[k] = c.f; }
-        LOG_INFO(LOG_CORE, "  texgen %u %08x post=%08x dual=%u row %u {%g %g %g %g} {%g %g %g %g}", i, x[0x1040 + i], x[0x1050 + i],
-                 x[0x1012] & 1u, (unsigned)mi, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+        const u32 *r = &x[mi * 4u];
+        f32 v[12];
+        for (k = 0; k < 12u; k++) { union { u32 u; f32 f; } c; c.u = r[k]; v[k] = c.f; }
+        LOG_INFO(LOG_CORE, "  texgen %u %08x post=%08x dual=%u row %u {%g %g %g %g} {%g %g %g %g} {%g %g %g %g}", i, x[0x1040 + i], x[0x1050 + i],
+                 x[0x1012] & 1u, (unsigned)mi, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
     }
     for (i = 0; i < stages && i < 16u; i++) {
         const BPTevStage *s = &bp->tev[i];
@@ -2931,6 +2996,14 @@ static void light_report(const GXState *g)
     for (i = 0; i < 4u; i++)
         LOG_INFO(LOG_CORE, "  reg%u {%g %g %g %g} k%u {%g %g %g %g}", i, bp->tev_reg[i][0], bp->tev_reg[i][1], bp->tev_reg[i][2], bp->tev_reg[i][3],
                  i, bp->tev_konst[i][0], bp->tev_konst[i][1], bp->tev_konst[i][2], bp->tev_konst[i][3]);
+    for (i = 0; i < bp->genmode.num_indstages && i < 4u; i++) {
+        const BPTexture *t = &bp->tex[bp->ind_stage[i].map & 7u];
+        const EfbCopyTarget *ct = efb_copy_find(t->address, t->width, t->height, t->format);
+        LOG_INFO(LOG_CORE, "  wave %u map=%u coord=%u scale=%u,%u %08x %ux%u fmt=%u mode=%08x/%08x copy=%d fmt %u intensity %u: %08x %08x", i,
+                 (unsigned)bp->ind_stage[i].map, (unsigned)bp->ind_stage[i].coord, (unsigned)bp->ind_stage[i].scale_s, (unsigned)bp->ind_stage[i].scale_t,
+                 (unsigned)t->address, (unsigned)t->width, (unsigned)t->height, (unsigned)t->format, t->mode0, t->mode1, ct ? (int)(ct - efb_copy_entry(0)) : -1,
+                 ct ? (unsigned)ct->copy_fmt : 0u, ct ? (unsigned)ct->intensity : 0u, mem_read32(t->address), mem_read32(t->address + t->width * t->height / 2u));
+    }
     if (bp->genmode.num_indstages)
         for (i = 0; i < 3u; i++)
             LOG_INFO(LOG_CORE, "  ind%u {%d %d %d} {%d %d %d} scale=%u map=%u", i, (int)bp->ind_mtx[i].m[0][0], (int)bp->ind_mtx[i].m[0][1],
@@ -2977,6 +3050,9 @@ static ShaderEntry *shaders_for_state_impl(const GXState *g)
     v = vertex_program_for_state(g, s_clock);
     if (!v)
         return NULL;
+    {   extern unsigned g_tev_proj_coords; extern unsigned xf_projected_coords(const GXState *g);
+        g_tev_proj_coords = xf_projected_coords(g);
+    }
     f = fragment_program_for_state(g, s_clock);
     if (!f)
         return NULL;
@@ -3196,7 +3272,7 @@ static void apply_pipeline_state(gcmContextData *c, const BPState *bp)
         key[2] = bp->raw[0x42]; key[3] = bp->raw[BP_ZCOMPARE];
         key[4] = bp->raw[0xF3];              /* alpha test func/refs */
         key[5] = bp->raw[0x00];              /* genmode: cull mode   */
-        key[6] = g_gx_state_mask;
+        key[6] = g_gx_state_mask ^ (g_pixel_report == 3 ? 0x80000000u : 0);
         key[7] = ((u32)(g_tev_show_alpha & 1) << 1) | (u32)(g_tev_show_red & 1);
         if (s_pipe_key_valid && memcmp(key, s_pipe_key, sizeof key) == 0)
             return;
@@ -3283,7 +3359,7 @@ after_blend:
      * Skipping the write left a live LEQUAL test under a mask that claimed
      * depth was disabled, so the race-world bisect never actually ran. */
     if (g_gx_state_mask & 4) {
-        rsxSetDepthFunc(c, gx_compare_to_gcm(bp->zmode.func));
+        rsxSetDepthFunc(c, g_pixel_report == 3 ? GCM_ALWAYS : gx_compare_to_gcm(bp->zmode.func));
         rsxSetDepthTestEnable(c, bp->zmode.enable ? GCM_TRUE : GCM_FALSE);
         rsxSetDepthWriteEnable(c, bp->zmode.update_enable ? GCM_TRUE : GCM_FALSE);
     } else {
@@ -3610,6 +3686,30 @@ static u32 rsx_primitive(GXPrimitive p)
 }
 
 u64 g_ppu_draws, g_ppu_verts;       /* what the SPUs did not take */
+/* Which formats those have, most points first: for the log, and begun again with each line */
+static struct { u32 lo, hi, a, draws, verts; } s_left[12];
+static void left_note(const GXCPRegs *cp, unsigned vat, u32 n)
+{
+    unsigned i, least = 0;
+    for (i = 0; i < 12u; i++) {
+        if (s_left[i].draws && s_left[i].lo == cp->vcd_lo && s_left[i].hi == cp->vcd_hi && s_left[i].a == cp->vat_a[vat]) break;
+        if (s_left[i].verts < s_left[least].verts) least = i;
+    }
+    if (i == 12u) { i = least; s_left[i].lo = cp->vcd_lo; s_left[i].hi = cp->vcd_hi; s_left[i].a = cp->vat_a[vat]; s_left[i].draws = s_left[i].verts = 0; }
+    s_left[i].draws++; s_left[i].verts += n;
+}
+void gx_render_left(char *to, unsigned size)
+{
+    unsigned k, i, at = 0; to[0] = 0;
+    for (k = 0; k < 4u; k++) {
+        unsigned best = 0;
+        for (i = 1; i < 12u; i++) if (s_left[i].verts > s_left[best].verts) best = i;
+        if (!s_left[best].verts || at + 80u > size) break;
+        at += (unsigned)snprintf(to + at, size - at, " %08x/%08x/%08x: %u with %u;", (unsigned)s_left[best].lo, (unsigned)s_left[best].hi, (unsigned)s_left[best].a, (unsigned)s_left[best].draws, (unsigned)s_left[best].verts);
+        s_left[best].verts = 0;
+    }
+    memset(s_left, 0, sizeof s_left);
+}
 /* Decode one primitive's vertices on the PPU into `out`. When the first
  * vertex carries matrix indices they replace *posmtx_idx and texmtx_idx, the
  * way the per-draw constant upload expects. 0 on success; -1 when the draw
@@ -3621,7 +3721,7 @@ static int ppu_decode_vertices(const GXState *g, unsigned vat, u32 addr,
 {
     unsigned i, t;
 
-    g_ppu_draws++; g_ppu_verts += vertex_count;
+    g_ppu_draws++; g_ppu_verts += vertex_count; left_note(&g->parser.cp, vat, vertex_count);
     for (i = 0; i < vertex_count; i++) {
         VtxAttributes a;
         u32 consumed = vtx_decode(&g->parser.cp, vat, addr, &a);
@@ -4392,6 +4492,7 @@ extern u32 g_draw_info_idx; extern int g_draw_info_arm; extern u32 g_draw_info_m
     apply_pipeline_state(c, &g->bp);
     if (s_clr.on) efb_clear_now();
     apply_view_state(c, g);
+    if (g_pixel_report >= 2) pixel_mark(sh->fp, &g->bp);
     prof_exit();
 
     /* Attribute this draw to the rectangle it rendered under, and note
@@ -4981,10 +5082,10 @@ static void run_singly(void *ctx, const GXState *g, unsigned vat, u32 cmd_addr,
  * past both, a fresh conversion about once a second. A shape that keeps
  * changing is left alone for longer each time. Jointed shapes are never kept:
  * their corners depend on the matrices. */
-#define KEPT_MAX    2048u
+#define KEPT_MAX    4096u
 #define KEPT_PROBES 8u
 #define KEPT_RANGES (SPU_VTX_MAX_ATTRS + 1u)
-#define KEPT_VERTS_A_PICTURE 8192u
+#define KEPT_VERTS_A_PICTURE 16384u
 typedef struct {
     u32 cmd, bytes, sig;        /* cmd 0: free */
     u32 used, made, retry, seq;
@@ -5000,6 +5101,22 @@ static u32 s_kept_frame, s_kept_verts;      /* converted to keep this picture  *
 static u32 s_kept_reset;                    /* picture the room was given back */
 static int s_kept_waiting;
 u64 g_kept_hits, g_kept_made, g_kept_changed, g_kept_full;
+
+/* What is converted although shapes are kept, and why: jobs and corners since the last line of the log. */
+enum { WHY_JOINTS, WHY_NO_PLACE, WHY_WAITS, WHY_NO_ROOM, WHY_KEPT_NOW, WHY_SINGLE, WHY_N };
+static u32 s_why_runs[WHY_N], s_why_verts[WHY_N];
+static u64 s_sent_idx;
+void gx_render_why(char *to, unsigned size, double pictures)
+{
+    static const char *const name[WHY_N] = { "jointed", "no place in the list", "new or changing", "no room", "being kept", "single" };
+    unsigned i, at = 0;
+    for (i = 0; i < WHY_N; i++) {
+        if (at < size) at += (unsigned)snprintf(to + at, size - at, "%s%s %.1f with %.0f corners", i ? ", " : "", name[i], (double)s_why_runs[i] / pictures, (double)s_why_verts[i] / pictures);
+        s_why_runs[i] = s_why_verts[i] = 0;
+    }
+    if (at < size) snprintf(to + at, size - at, "; triangles sent %.0f", (double)s_sent_idx / 3.0 / pictures);
+    s_sent_idx = 0;
+}
 
 static u32 kept_sig(const GXCPRegs *cp, unsigned vat)
 {
@@ -5134,14 +5251,14 @@ static void run_issue(void *ctx, const GXState *g, unsigned vat, u32 cmd_addr,
     u32 io_off, idx_off, pos = 0, n, nch = 0, vtot = 0, itot = 0, vfirst, ifirst, k;
     u64 skin = 0;
     u8 *dst, *idx, op, first_op = 0;
-    u32 first_pos = 0;
+    u32 first_pos = 0, why = WHY_JOINTS;
     RunKept *kept = NULL;
 
     (void)verts; (void)nidx;
     if (prims < 2)
         goto singly;
     if (s_kept_frame != s_tex_frame) { s_kept_frame = s_tex_frame; s_kept_verts = 0; }
-    if (!(g->parser.cp.vcd_lo & 1u) && (kept = kept_find(cmd_addr, cmd_bytes, kept_sig(&g->parser.cp, vat))) != NULL) {
+    if (!(g->parser.cp.vcd_lo & 1u) && (why = WHY_NO_PLACE, kept = kept_find(cmd_addr, cmd_bytes, kept_sig(&g->parser.cp, vat))) != NULL) {
         if (kept->ready) {
             if (!kept_clean(kept)) {
                 /* Left alone long enough that the RSX is done with the old one. */
@@ -5156,7 +5273,7 @@ static void run_issue(void *ctx, const GXState *g, unsigned vat, u32 cmd_addr,
                 goto issue;
             }
         }
-        if (!kept->ready && ((s32)(s_tex_frame - kept->retry) < 0 || s_kept_verts >= KEPT_VERTS_A_PICTURE)) kept = NULL;
+        if (!kept->ready && ((s32)(s_tex_frame - kept->retry) < 0 || s_kept_verts >= KEPT_VERTS_A_PICTURE)) { kept = NULL; why = WHY_WAITS; }
     }
     while (run_next(cmd_addr, cmd_bytes, vsize, &pos, &op, &n)) {
         if (nch == 0) { first_op = op; first_pos = pos; }
@@ -5179,8 +5296,11 @@ static void run_issue(void *ctx, const GXState *g, unsigned vat, u32 cmd_addr,
     }
     if (!nch || itot == 0 || vtot > 0xFFFFu)
         goto singly;
-    if (kept && !kept_room(kept, vtot, itot))
-        kept = NULL;
+    if (kept) why = WHY_KEPT_NOW;
+    if (kept && !kept_room(kept, vtot, itot)) {
+        kept = NULL; why = WHY_NO_ROOM;
+    }
+    s_why_runs[why]++; s_why_verts[why] += vtot;
     if (kept) {
         kept->ready = 0;
         kept->seq = dirty_seq();            /* before anyone reads the memory */
@@ -5235,12 +5355,14 @@ issue:
     s_run.io_off  = io_off;
     s_run.idx_off = idx_off;
     s_run.nidx    = itot;
+    s_sent_idx   += itot;
     g_run_prims  += prims;
     on_draw(ctx, g, (GXPrimitive)(first_op & 0xF8u), vat, (u16)vtot,
             cmd_addr + first_pos + 3u, vsize);
     s_run.active  = 0;
     return;
 singly:
+    s_why_runs[WHY_SINGLE]++; s_why_verts[WHY_SINGLE] += verts;
 #endif
     g_run_fallbacks++;
     run_singly(ctx, g, vat, cmd_addr, cmd_bytes, vsize);
