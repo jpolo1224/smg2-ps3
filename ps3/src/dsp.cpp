@@ -3,7 +3,10 @@
 // The chip itself (dac_chip.h) runs on an SPU of its own, or right here when there is none (debug/nosoundspu.txt).
 #include "ps3_runtime.h"
 #include "dac_chip.h"
+#include <cstdio>
+#include <cstring>
 #include <deque>
+#include <unistd.h>
 #include <pthread.h>
 #include <sys/spu.h>
 #include <sys/event_queue.h>

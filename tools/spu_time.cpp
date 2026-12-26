@@ -4,17 +4,6 @@
 #include "spu_step.h"
 #include <unordered_map>
 #include <memory>
-static void cls(u32 o,int&pipe,int&lat,int&stall){u32 op=o>>21,o4=o>>28,o9=o>>23,o8=o>>24,o7=o>>25;pipe=0;lat=2;stall=0;
- if(o4==0xb){pipe=1;lat=4;return;} if(o4==8){lat=2;return;} if(o4==0xc){lat=7;return;} if(o4>=0xd){lat=6;return;}
- if(o8==0x34||o8==0x24){pipe=1;lat=6;return;} if(o9==0x61||o9==0x67||o9==0x41||o9==0x47){pipe=1;lat=6;return;}
- if(o7==8||o7==9){pipe=1;lat=15;return;} if(o9==0x60||o9==0x62||o9==0x64||o9==0x66||o9==0x40||o9==0x42||o9==0x44||o9==0x46){pipe=1;lat=4;return;}
- if(o7==0x21||(o9>=0x81&&o9<=0x83)||o9==0xc1)return; if(o9==0x65){pipe=1;lat=4;return;} if(o8==0x74||o8==0x75||o8==0x76){lat=7;return;}
- if((op>=0x1c4&&op<=0x1c7)||(op>=0x144&&op<=0x147)||op==0x0d||op==0x0f||op==0x10d){pipe=1;lat=6;return;}
- if((op>=0x1a8&&op<=0x1ac)||(op>=0x128&&op<=0x12b)||op==0x35){pipe=1;lat=4;return;}
- if(op<=3){pipe=1;lat=0;return;} if(op==0x201){lat=0;return;} if(op>=0x1b0&&op<=0x1ff&&op!=0x1c0&&op!=0x1c1){pipe=1;lat=4;return;}
- if(op>=0x2c4&&op<=0x2c6){lat=6;return;} if((op>=0x2cc&&op<=0x2ce)||(op>=0x35c&&op<=0x35f)){lat=13;stall=6;return;}
- if((op>=0x3c4&&op<=0x3c7)||op==0x3cc||op==0x3ce||op==0x3d4){lat=7;return;}
- if(op==0x253||op==0x2b4||op==0x0d3||op==0x1a||(op>=0x58&&op<=0x5f)||(op>=0x78&&op<=0x7f)||op==0x48||op==0x49)lat=4;}
 static u32 be32(const u8*p){return u32(p[0])<<24|p[1]<<16|p[2]<<8|p[3];} static u16 be16(const u8*p){return p[0]<<8|p[1];}
 static void wr32(u8*p,u32 v){p[0]=v>>24;p[1]=v>>16;p[2]=v>>8;p[3]=v;}
 static std::vector<u8> file(const char*n){FILE*f=fopen(n,"rb");if(!f){fprintf(stderr,"no %s\n",n);exit(1);}std::vector<u8> v;u8 b[65536];size_t k;while((k=fread(b,1,sizeof b,f)))v.insert(v.end(),b,b+k);fclose(f);return v;}
