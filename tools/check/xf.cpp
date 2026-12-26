@@ -26,6 +26,7 @@ int main(int, char** v) {
         bool other = false; for (u32 i = 0; i < count; i++) other |= b.xf.mem[addr + i] != be(p + 4 * i);
         if (other) for (u32 i = 0; i < count; i++) { b.xf.mem[addr + i] = be(p + 4 * i); touch(&b.xf, addr + i); }
         changes += other; whole += !((addr | count) & 3); bad += (g_xf_generation != g) != other || memcmp(&a, &b, sizeof a);
+        if (bad && bad < 4) { printf("load %ld: addr %x count %u from +%u, other %d, told %d, marked %llx/%llx %x/%x, words %s\n", r, addr, count, at & 15, other, g_xf_generation != g, (unsigned long long)a.xf.mirror_dirty_pos, (unsigned long long)b.xf.mirror_dirty_pos, a.xf.mirror_dirty_nrm, b.xf.mirror_dirty_nrm, memcmp(a.xf.mem, b.xf.mem, sizeof a.xf.mem) ? "differ" : "agree"); a = b; }
         if (rnd(5) == 0) a.xf.mirror_dirty_pos = b.xf.mirror_dirty_pos = 0, a.xf.mirror_dirty_nrm = b.xf.mirror_dirty_nrm = 0;
     }
     printf("%ld loads, %ld with vectors, %ld changed something, %ld wrong\n", runs, whole, changes, bad); return bad != 0;

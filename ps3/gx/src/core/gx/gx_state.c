@@ -157,11 +157,10 @@ static void xf_places(GXState *g, u32 addr, const u8 *from, unsigned count)
     if (!((addr | count) & 3u)) {
         const vector unsigned char by = vec_lvsl(0, from);
         vector unsigned int v[4], other = vec_splat_u32(0);
-        vector unsigned int a = vec_ld(0, (const u32 *)from);
         const unsigned rows = count >> 2;
         for (i = 0; i < rows; i++) {
-            const vector unsigned int b = vec_ld(15, (const u32 *)(from + i * 16u));
-            v[i] = vec_perm(a, b, by); a = b;
+            /* both ends each time: values that lie on a boundary have nothing of the row before */
+            v[i] = vec_perm(vec_ld(0, (const u32 *)(from + i * 16u)), vec_ld(15, (const u32 *)(from + i * 16u)), by);
             other = vec_or(other, vec_xor(v[i], vec_ld(0, to + i * 4u)));
         }
         if (vec_all_eq(other, vec_splat_u32(0)))
