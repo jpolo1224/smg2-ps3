@@ -28,8 +28,10 @@ constexpr uint32_t REAL_MODE = 0x805BAAB0u;
 // called instead (kernel.cpp).
 constexpr uint32_t SOFT[] = {0x805B99F0u, 0x805B9A10u};
 // Small functions that ours in fast.cpp stand in for, in their order: a copy, a fill, lines of zeros, and the four that write
-// lines of the cache back
-constexpr uint32_t FAST[] = {0x800043C4u, 0x80004660u, 0x805B5500u, 0x805B5440u, 0x805B5470u, 0x805B54A0u, 0x805B54D0u};
+// lines of the cache back; the product of two matrices, the matrix that turns back, a turn as a matrix, a product with four
+// rows, one matrix times many
+constexpr uint32_t FAST[] = {0x800043C4u, 0x80004660u, 0x805B5500u, 0x805B5440u, 0x805B5470u, 0x805B54A0u, 0x805B54D0u,
+    0x805C7D70u, 0x805C7E40u, 0x805C8310u, 0x8051B150u, 0x8051B280u};
 // What throws lines of the cache away: the PS3's caches agree with memory by themselves
 constexpr uint32_t CACHE[] = {0x805B5410u};
 constexpr uint32_t ROOT = 0x8063DDF4u;  // a square root bit by bit, rounded as the PS3's own instruction does it

@@ -8,6 +8,9 @@
 //  - Jumps through a register: the place the game's code had in memory holds, for each instruction, where it is now.
 //  - r2 is free: what the game reached with it is as near to r13. It is our one spare register.
 #include "lift.h"
+const std::map<uint32_t, std::vector<uint32_t>> OWN = {  // small functions written for the PS3 by hand: own.S
+#include "own.inc"
+};
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -354,6 +357,7 @@ void Lift::run() {
                 auto k = hle.find(pc); if (k != hle.end()) { E(Df(32, 2, 13, ctx::PEND)); E(0x2C020000); E(0x41820000 | 20); E(Df(32, 2, 13, ctx::HLE)); E(mts(2, 9)); E(Df(14, 2, 0, k->second)); E(0x4E800420); }
                 E(Df(32, 2, 13, ctx::FAST)); E(mts(2, 9)); E(Df(14, 2, 0, 8 * h->second)); E(0x4E800420); note("our small function"); }
             for (uint32_t a : game::CACHE) if (pc == a) { E(0x4E800020); note("cache routine"); }
+            { auto o = OWN.find(pc); if (o != OWN.end()) { for (u32 x : o->second) E(x); note("ours in its place"); } }
             if (pc == game::ROOT) { E(63u << 26 | 1u << 21 | 1u << 11 | 22u << 1); E(0x4E800020); note("square root"); }
         }
         if (emit) { auto h = hle.find(pc); if (h != hle.end() && !fast.count(pc)) { E(Df(32, 2, 13, ctx::HLE)); E(mts(2, 9)); E(Df(14, 2, 0, h->second)); E(0x4E800420); note("our function"); }

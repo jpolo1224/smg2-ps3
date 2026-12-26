@@ -44,7 +44,7 @@ FUNC ps3_returned
     li r2, 0x7FFF
     bctr
 
-// A small function of the game's that we replace (fast.cpp): r2 = eight times which. It takes whole numbers in r3 to r5 and
+// A small function of the game's that we replace (fast.cpp): r2 = eight times which. It takes whole numbers in r3 to r6 and
 // gives one back; what a function may change of the registers is the same in the game's code and in ours.
 #define SMALL 0xA0
 FUNC ps3_fast_entry
@@ -61,6 +61,7 @@ FUNC ps3_fast_entry
     clrldi r3, r3, 32
     clrldi r4, r4, 32
     clrldi r5, r5, 32
+    clrldi r6, r6, 32
     ld r12, .Lfast@toc(r2)
     ldx r12, r12, r11
     ld r12, 0(r12)

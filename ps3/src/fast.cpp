@@ -13,10 +13,10 @@ namespace {
 using W = uint32_t __attribute__((may_alias));
 
 // The game copies byte by byte, from the end when the target lies above the source
-uint32_t copy(uint32_t to, uint32_t from, uint32_t n) { std::memmove(ram(to), ram(from), n); return to; }
+uint32_t copyOver(uint32_t to, uint32_t from, uint32_t n) { std::memmove(ram(to), ram(from), n); return to; }
 
 // Fills memory. Whole lines of 128 bytes are made in the cache, without reading first what they held
-uint32_t fill(uint32_t to, uint32_t with, uint32_t n) {
+uint32_t fillWith(uint32_t to, uint32_t with, uint32_t n) {
     uint8_t* d = ram(to); const uint32_t v = (with & 255) * 0x01010101u;
     if (n >= 16) {
         while (uintptr_t(d) & 3) { *d++ = uint8_t(v); n--; }
@@ -36,13 +36,13 @@ uint32_t fill(uint32_t to, uint32_t with, uint32_t n) {
 }
 
 // Whole lines of 32 bytes to zero
-uint32_t zero(uint32_t at, uint32_t n, uint32_t) { if (n) fill(at & ~31u, 0, ((at & 31) + n + 31) & ~31u); return 0; }
+uint32_t zero(uint32_t at, uint32_t n, uint32_t) { if (n) fillWith(at & ~31u, 0, ((at & 31) + n + 31) & ~31u); return 0; }
 
 #ifndef FAST_TEST
 // The game writes lines of the cache back: what the renderer made of that memory is out of date. The graphics commands
 // written so far go over first, as for every other function of ours.
 }
-void dirty_mark(uint32_t, uint32_t);
+extern "C" void dirty_mark(uint32_t, uint32_t);
 namespace {
 uint32_t written(uint32_t at, uint32_t n, uint32_t) { ps3_drain_fifo(); if (n) dirty_mark(at, n); return 0; }
 #else
@@ -50,4 +50,5 @@ uint32_t written(uint32_t, uint32_t, uint32_t) { return 0; }
 #endif
 }
 
-extern "C" uint32_t (*const ps3_fast[])(uint32_t, uint32_t, uint32_t) = {copy, fill, zero, written, written, written, written};
+uint32_t fast_concat(uint32_t, uint32_t, uint32_t), fast_inverse(uint32_t, uint32_t, uint32_t), fast_turn(uint32_t, uint32_t, uint32_t), fast_project(uint32_t, uint32_t, uint32_t), fast_concats(uint32_t, uint32_t, uint32_t, uint32_t);   // fast_math.cpp
+extern "C" void* const ps3_fast[] = {(void*)copyOver, (void*)fillWith, (void*)zero, (void*)written, (void*)written, (void*)written, (void*)written, (void*)fast_concat, (void*)fast_inverse, (void*)fast_turn, (void*)fast_project, (void*)fast_concats};
