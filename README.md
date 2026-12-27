@@ -1,7 +1,5 @@
 <h1 align="center">Super Mario Galaxy 2 for PlayStation 3</h1>
 
-> **This is a beta, and it has never been tested on a real PS3.** So far it has only run in [ARMSX3](https://github.com/ARMSX2/ARMSX3) on an Android device. I need your help to find out how it does on a console. If you have a PS3 that runs homebrew, please try it and [tell me how it went](https://github.com/jpolo1224/smg2-ps3/issues), good or bad.
-
 Super Mario Galaxy 2 on the PlayStation 3. It isn't an emulator: the Wii and the PS3 both have PowerPC processors, so the game's own code runs directly on the console.
 
 ## How you can help
@@ -14,7 +12,7 @@ Play a level or two, then [open an issue](https://github.com/jpolo1224/smg2-ps3/
 
 "It worked fine" is useful too!
 
-## What's in the beta
+## What's in it
 
 - **Set up from USB.** Put your game's files on a USB drive, start the game, and it copies them to the console with a progress bar. You only need the drive once.
 - **720p widescreen,** with a 60 FPS target.
