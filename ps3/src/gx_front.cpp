@@ -527,7 +527,7 @@ void housekeeping() {
         static uint32_t narrowWas; if (g_narrow_pictures != narrowWas) ps3_log("[gx] %u pictures drawn narrower to keep up, %u changes of width so far\n", unsigned(g_narrow_pictures - narrowWas), unsigned(g_narrow_changes)); narrowWas = g_narrow_pictures;
     }
     s_slow = {}; s_over20 = s_over30 = 0;
-    if (!std::remove("/dev_hdd0/game/" PS3_ID "/USRDIR/debug/none.txt")) g_xf_light_none ^= 1;
+    if (FILE* f = std::fopen(PS3_USRDIR "/debug/none.txt", "r")) { std::fscanf(f, "%d", &g_xf_light_none); std::fclose(f); std::remove(PS3_USRDIR "/debug/none.txt"); }
     if (!std::remove("/dev_hdd0/game/" PS3_ID "/USRDIR/debug/light.txt")) g_light_report = 1;
     if (!std::remove(PS3_USRDIR "/debug/pixels.txt")) g_pixel_report = 1;
     if (!std::remove(PS3_USRDIR "/debug/jobs.txt")) g_job_record = 1;

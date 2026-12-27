@@ -677,7 +677,8 @@ static f32 xf_float(u32 raw)
     return cv.f;
 }
 
-/* debug/none.txt: such a light as bright as can be, to see which shapes have one. */
+/* debug/none.txt, to see which shapes have such a light: 1 it is as bright as
+ * can be, 2 it takes all light away, 3 so does light 2 whatever its direction. */
 int g_xf_light_none;
 void xf_light_constants(const XFState *xf, unsigned light, f32 out[20])
 {
@@ -721,7 +722,9 @@ void xf_light_constants(const XFState *xf, unsigned light, f32 out[20])
                          (raw[15] & 0x7F800000u) == 0x7F800000u;
         if (none || (out[5] == 0.0f && out[6] == 0.0f && out[9] == 0.0f && out[10] == 0.0f))
             out[16] = out[17] = out[18] = 0.0f;
-        if (none && g_xf_light_none) out[4] = 1e6f;
+        if (none && g_xf_light_none == 1) out[4] = 1e6f;
+        if ((none && g_xf_light_none == 2) || (light == 2u && g_xf_light_none == 3))
+            out[0] = out[1] = out[2] = out[3] = -1e6f;
     }
 
     /* The spot axis is normalised once per draw rather than once per vertex:
