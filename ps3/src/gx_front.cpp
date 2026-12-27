@@ -19,6 +19,7 @@ uint32_t hw_blocks_lost();                // hw.cpp
 
 uint64_t kernel_idle(), dsp_frames(), dsp_ticks(), ps3_fed_ticks(), ps3_feeds();
 void ps3_free_memory(unsigned* system, unsigned* own);
+extern "C" unsigned gx_copies_kb(unsigned* count);
 extern "C" int g_pixel_report, g_job_record, g_kept_forget; extern "C" uint32_t g_narrow_pictures, g_narrow_changes; extern "C" volatile int rsx_hold_flips; extern "C" volatile uint32_t g_flips_lost; extern "C" uint64_t g_rsx_behind_ticks; extern "C" uint32_t g_rsx_behind_count, g_rsx_behind_long;
 extern "C" {
 void spu_vtx_health(uint32_t* left_out, uint32_t* first4, uint32_t* one_by_one, uint32_t* odd);
@@ -57,7 +58,7 @@ void gx_render_why(char* to, unsigned size, double pictures);
 void vram_state(uint32_t out[4]);
 extern uint64_t g_sg_count, g_sg_ticks[4], g_fp_recolored, g_small_joined, g_small_begun, g_small_cut[6], g_small_no[2][5];
 extern struct SmallXf { uint32_t at, n; } g_small_xf[24];
-extern int g_light_report; extern uint32_t g_bp_by[256];
+extern int g_light_report; extern int g_xf_light_none; extern uint32_t g_bp_by[256];
 extern "C" void (*g_fp_say)(const char*, ...); extern int g_ftrace_arm; extern uint32_t g_ftrace_from, g_draw_skip_min, g_draw_skip_max, g_draw_info_idx, g_draw_info_minv, g_draw_info_tex; extern int g_draw_info_arm; int gx_render_dump_copy(unsigned index, void (*say)(const char*, ...));
 double rsx_display_hz(void);
 void log_init(void);
@@ -518,6 +519,7 @@ void housekeeping() {
         const uint8_t* const b = s_ring + from % RING; ps3_log("[gx] %u bytes of commands are waiting: %02x %02x %02x %02x %02x %02x %02x %02x\n", unsigned(to - from), b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
     }
     { unsigned system, own; ps3_free_memory(&system, &own); ps3_log("[ps3] main memory: %u KB not taken yet, %u KB free in what was\n", system, own); }
+    { unsigned n, kb = gx_copies_kb(&n); ps3_log("[gx] copies of the screen: %u, %u KB of graphics memory\n", n, kb); }
     {   // is it the RSX that is too slow?
         static uint64_t ticksWas; static uint32_t countWas, longWas; const uint64_t a = g_rsx_behind_ticks; const uint32_t n = g_rsx_behind_count, l = g_rsx_behind_long;
         if (n != countWas) ps3_log("[gx] the RSX is through with a picture %.1f ms after its last command; over 14 ms for %u of %u\n", double(a - ticksWas) / 79800.0 / double(n - countWas), unsigned(l - longWas), unsigned(n - countWas));
@@ -525,6 +527,7 @@ void housekeeping() {
         static uint32_t narrowWas; if (g_narrow_pictures != narrowWas) ps3_log("[gx] %u pictures drawn narrower to keep up, %u changes of width so far\n", unsigned(g_narrow_pictures - narrowWas), unsigned(g_narrow_changes)); narrowWas = g_narrow_pictures;
     }
     s_slow = {}; s_over20 = s_over30 = 0;
+    if (!std::remove("/dev_hdd0/game/" PS3_ID "/USRDIR/debug/none.txt")) g_xf_light_none ^= 1;
     if (!std::remove("/dev_hdd0/game/" PS3_ID "/USRDIR/debug/light.txt")) g_light_report = 1;
     if (!std::remove(PS3_USRDIR "/debug/pixels.txt")) g_pixel_report = 1;
     if (!std::remove(PS3_USRDIR "/debug/jobs.txt")) g_job_record = 1;
