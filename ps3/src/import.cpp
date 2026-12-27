@@ -203,11 +203,12 @@ bool copyGame(const std::string& from, const Wanted& wanted) {
     ps3_log("[import] the game's files are on USB: %u, %u MB\n", unsigned(files.size()), unsigned(bytes >> 20));
     const std::string to = DISC ".part";  // takes its name when all of it is there
     char* piece = static_cast<char*>(memalign(128, PIECE));
-    bool ok = piece != nullptr, fits; std::vector<std::string> bad;
+    uint64_t part = 0; bool ok = piece != nullptr, fits; std::vector<std::string> bad;
     {
         Bar bar("Copying the game to the console. This is only done once.\nLeave the USB drive plugged in.", bytes);
         settle();  // the window is there before the slow part: a full disk takes long to say how much is free
-        fits = room() >= bytes + SPARE;
+        for (const File& f : files) part += uint64_t(std::max<int64_t>(sizeOf(to + f.path), 0));  // left by a copy that was cut off: written over
+        fits = room() + part >= bytes + SPARE;
         if (fits) { mkdir(to.c_str(), 0777); for (const std::string& f : folders) { mkdir((to + f).c_str(), 0777); show(); } }
         if (fits) for (const File& f : files) {
             Sum sum; if (!(ok = ok && copy({from + f.path, f.size}, to + f.path, piece, bar, sum))) { ps3_log("[import] stopped at %s\n", f.path.c_str()); break; }
@@ -215,7 +216,7 @@ bool copyGame(const std::string& from, const Wanted& wanted) {
         }
     }
     free(piece);
-    if (!fits) { enough(bytes); return false; }
+    if (!fits) { enough(bytes - std::min(part, bytes)); return false; }
     if (ok && !bad.empty() && !playAnyway(bad)) return false;
     if (ok) mark(to);
     const std::string old = DISC ".old" + std::to_string(unsigned(ticks() / TICKS)); const bool damaged = kind(DISC) == GOOD;
