@@ -33,6 +33,7 @@ std::vector<std::string> names(const std::string& dir) {
     std::sort(out.begin(), out.end());
     return out;
 }
+void alive();  // below: the picture goes on while files are looked for
 uint32_t sum(const void* p, size_t n) { uint32_t h = 2166136261u; for (size_t i = 0; i < n; i++) h = (h ^ static_cast<const unsigned char*>(p)[i]) * 16777619u; return h; }
 Kind kind(const std::string& dir) {
     unsigned char b[8];
@@ -44,6 +45,54 @@ Kind kind(const std::string& dir) {
     const int64_t size = sizeOf(dir + "/sys/main.dol");
     return size < 0 || !isFolder(dir + "/files") ? NONE : size == 7546080 ? GOOD : OTHER;
 }
+// ---- the system's own windows, over a black picture
+void event(u64 status, u64, void*) { if (status == SYSUTIL_EXIT_GAME) ps3_quit("while there is no game yet"); }
+bool screen() {
+    static int up = -1;
+    if (up < 0) { up = rsx_video_init() == 0; if (up) sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, event, nullptr); }
+    return up == 1;
+}
+void show() { rsx_frame_begin(); rsx_clear(0xFF000000u); rsx_efb_to_display(); rsx_frame_end(); sysUtilCheckCallback(); }
+void settle() { for (int i = 0; i < 20; i++) show(); }  // a window fades
+// The system refuses a window while the one before it is still closing: tried for two seconds
+bool window(msgType type, const char* text, msgDialogCallback answer) {
+    s32 e = 0;
+    for (int i = 0; i < 120; i++) { if (!(e = msgDialogOpen2(type, text, answer, nullptr, nullptr))) return true; show(); }
+    ps3_log("[import] no window: %x\n", unsigned(e)); return false;
+}
+volatile int s_answer;
+void answered(msgButton b, void*) { s_answer = b == MSG_DIALOG_BTN_YES ? 1 : 2; }
+bool ask(const char* text, bool question) {
+    if (!screen()) return false;
+    s_answer = 0;
+    show();
+    if (!window(msgType(MSG_DIALOG_NORMAL | (question ? MSG_DIALOG_BTN_TYPE_YESNO : MSG_DIALOG_BTN_TYPE_OK)), text, answered)) return false;
+    while (!s_answer) show();
+    settle();
+    return s_answer == 1;
+}
+
+uint64_t s_shown;
+void alive() { if (ticks() - s_shown > TICKS / 20 && screen()) { show(); s_shown = ticks(); } }  // a picture waits for the screen: not one for each file
+// Up before the first slow thing: on a console, thousands of files on a USB drive take long, and a black screen looks like a hang
+struct Wait {
+    bool open;
+    explicit Wait(const char* text) { open = false; if (!screen()) return; show(); open = window(msgType(MSG_DIALOG_NORMAL | MSG_DIALOG_MUTE_ON | MSG_DIALOG_DISABLE_CANCEL_ON), text, nullptr); settle(); }
+    ~Wait() { if (open) msgDialogAbort(); if (screen()) settle(); }
+};
+struct Bar {
+    bool open; int at = 0; uint64_t all, done = 0;
+    Bar(const char* text, uint64_t bytes) : all(bytes ? bytes : 1) {
+        open = false; if (!screen()) return;  // the first thing the player sees may be this
+        show(); open = window(msgType(MSG_DIALOG_MUTE_ON | MSG_DIALOG_SINGLE_PROGRESSBAR | MSG_DIALOG_DISABLE_CANCEL_ON), text, nullptr);
+    }
+    void add(uint64_t n) {
+        done += n; const int percent = int(std::min<uint64_t>(done * 100 / all, 100));
+        if (open && percent > at) { msgDialogProgressBarInc(MSG_PROGRESSBAR_INDEX0, percent - at); at = percent; }
+        alive();
+    }
+    ~Bar() { if (open) msgDialogAbort(); if (screen()) settle(); }
+};
 #include "disc_sums.inc"
 // A file's check number, a piece at a time; a piece has a multiple of 8 bytes, but for the last one (tools/disc_sums.py has the same)
 struct Sum {
@@ -52,8 +101,9 @@ struct Sum {
     uint32_t value() const { return uint32_t(h >> 32) ^ uint32_t(h); }
 };
 typedef std::map<std::string, uint32_t> Wanted;  // a file of the game and its check number
+struct Content { std::vector<std::string> folders; std::vector<File> files; uint64_t bytes = 0; };
 // Is every file there that the disc's own list has, at its size? A folder can be extracted or copied in part.
-bool whole(const std::string& dir, Wanted* wanted = nullptr) {
+bool whole(const std::string& dir, Wanted* wanted = nullptr, Content* content = nullptr) {
     std::vector<unsigned char> l(size_t(std::max<int64_t>(sizeOf(dir + "/sys/fst.bin"), 0)));
     FILE* f = l.size() < 12 ? nullptr : fopen((dir + "/sys/fst.bin").c_str(), "rb"); if (!f) return false;
     const bool ok = fread(l.data(), 1, l.size(), f) == l.size(); fclose(f);
@@ -61,13 +111,17 @@ bool whole(const std::string& dir, Wanted* wanted = nullptr) {
     const size_t n = w(8), names = 12 * n; if (!ok || !n || n > l.size() / 12 || names >= l.size() || l.back()) return false;
     const bool known = wanted && n == sizeof SUMS / sizeof *SUMS; if (known) (*wanted)["/sys/main.dol"] = SUMS[0];
     std::vector<std::pair<size_t, std::string>> in{{n, dir + "/files"}};
+    if (content) content->folders.push_back("/files");
+    Bar bar("Looking at the game's files.", n);
     for (size_t i = 1; i < n; i++) {
+        bar.add(1);
         while (in.size() > 1 && i >= in.back().first) in.pop_back();
         const size_t name = names + (w(12 * i) & 0xFFFFFF); if (name >= l.size()) return false;
         const std::string p = in.back().second + "/" + reinterpret_cast<const char*>(&l[name]);
-        if (l[12 * i]) { in.push_back({w(12 * i + 8), p}); continue; }
+        if (l[12 * i]) { in.push_back({w(12 * i + 8), p}); if (content) content->folders.push_back(p.substr(dir.size())); continue; }
         if (sizeOf(p) != int64_t(w(12 * i + 8))) { ps3_log("[import] missing or not whole: %s\n", p.c_str()); return false; }
         if (known) (*wanted)[p.substr(dir.size())] = SUMS[i];
+        if (content) { content->files.push_back({p.substr(dir.size()), w(12 * i + 8)}); content->bytes += w(12 * i + 8); }
     }
     return true;
 }
@@ -77,6 +131,7 @@ Kind search(const std::string& dir, int depth, int& left, std::string* found, bo
     if (best == GOOD) { *found = dir; return GOOD; }
     if (left-- <= 0) return best;
     for (const std::string& n : names(dir)) {
+        alive();
         const std::string p = dir + "/" + n;
         if (ends(n, ".rvz") || ends(n, ".wbfs") || ends(n, ".iso") || ends(n, ".wia") || ends(n, ".ciso")) { *image = true; continue; }
         if (depth <= 0 || left <= 0 || !isFolder(p)) continue;
@@ -92,40 +147,6 @@ std::vector<std::string> drives() {
     return out;
 }
 
-// ---- the system's own windows, over a black picture
-void event(u64 status, u64, void*) { if (status == SYSUTIL_EXIT_GAME) ps3_quit("while there is no game yet"); }
-bool screen() {
-    static int up = -1;
-    if (up < 0) { up = rsx_video_init() == 0; if (up) sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, event, nullptr); }
-    return up == 1;
-}
-void show() { rsx_frame_begin(); rsx_clear(0xFF000000u); rsx_efb_to_display(); rsx_frame_end(); sysUtilCheckCallback(); }
-void settle() { for (int i = 0; i < 20; i++) show(); }  // a window fades
-volatile int s_answer;
-void answered(msgButton b, void*) { s_answer = b == MSG_DIALOG_BTN_YES ? 1 : 2; }
-bool ask(const char* text, bool question) {
-    if (!screen()) return false;
-    s_answer = 0;
-    show();
-    if (msgDialogOpen2(msgType(MSG_DIALOG_NORMAL | (question ? MSG_DIALOG_BTN_TYPE_YESNO : MSG_DIALOG_BTN_TYPE_OK)), text, answered, nullptr, nullptr)) return false;
-    while (!s_answer) show();
-    settle();
-    return s_answer == 1;
-}
-
-struct Bar {
-    bool open; int at = 0; uint64_t all, done = 0, last = 0;
-    Bar(const char* text, uint64_t bytes) : all(bytes ? bytes : 1) {
-        open = false; if (!screen()) return;  // the first thing the player sees may be this
-        show(); open = !msgDialogOpen2(msgType(MSG_DIALOG_MUTE_ON | MSG_DIALOG_SINGLE_PROGRESSBAR | MSG_DIALOG_DISABLE_CANCEL_ON), text, nullptr, nullptr, nullptr);
-    }
-    void add(uint64_t n) {
-        done += n; const int percent = int(std::min<uint64_t>(done * 100 / all, 100));
-        if (open && percent > at) { msgDialogProgressBarInc(MSG_PROGRESSBAR_INDEX0, percent - at); at = percent; }
-        if (screen() && ticks() - last > TICKS / 20) { show(); last = ticks(); }  // a picture waits for the screen: not one for each small file
-    }
-    ~Bar() { if (open) msgDialogAbort(); if (screen()) settle(); }
-};
 uint64_t room() {
     u64 all = 0, ours = 0;
     lv2syscall3(840, (u64)(uintptr_t)"/dev_hdd0", (u64)(uintptr_t)&all, (u64)(uintptr_t)&ours);
@@ -197,9 +218,9 @@ Found look(const std::string& dir) {
     if (!bad.empty() && !playAnyway(bad)) return DAMAGED;
     mark(dir); return FINE;
 }
-bool copyGame(const std::string& from, const Wanted& wanted) {
-    std::vector<std::string> folders; std::vector<File> files; uint64_t bytes = 0;
-    list(from, "/sys", folders, files, bytes); list(from, "/files", folders, files, bytes);
+bool copyGame(const std::string& from, const Wanted& wanted, Content& content) {
+    std::vector<std::string>& folders = content.folders; std::vector<File>& files = content.files; uint64_t& bytes = content.bytes;
+    list(from, "/sys", folders, files, bytes);  // the rest is known already: asking for each file again takes long on a USB drive
     ps3_log("[import] the game's files are on USB: %u, %u MB\n", unsigned(files.size()), unsigned(bytes >> 20));
     const std::string to = DISC ".part";  // takes its name when all of it is there
     char* piece = static_cast<char*>(memalign(128, PIECE));
@@ -237,10 +258,17 @@ bool import_files() {
     for (;;) {
         const Found here = kind(DISC) == GOOD ? look(DISC) : PARTLY; if (here == FINE) break;
         std::string from; bool image = false, part = false; Kind k = kind(DISC); const bool there = k == GOOD; if (there) k = NONE;
-        const std::vector<std::string> all = drives();
+        std::vector<std::string> all;
+        {
+        Wait wait("Looking for the game on the USB drive.");
+        ps3_log("[import] looking for the game on USB (screen %d)\n", int(screen())); all = drives();
         // near the top of the drive first: it may hold whole PS3 games too, with more folders than are looked into
         for (int depth = 0; depth <= 4 && k != GOOD; depth++) for (const std::string& d : all) { int left = 1500; const Kind n = search(d, depth, left, &from, &image); if (n != NONE) k = n; if (n == GOOD) break; }
-        if (k == GOOD) { Wanted wanted; part = !whole(from, &wanted); if (!part && copyGame(from, wanted)) continue; }
+        }
+        if (k == GOOD) {
+            ps3_log("[import] the game is at %s\n", from.c_str());
+            Wanted wanted; Content content; part = !whole(from, &wanted, &content); if (!part && copyGame(from, wanted, content)) continue;
+        }
         else ps3_log("[import] no game (%d%s)\n", int(k), image ? ", but a disc image" : "");
         const char* const why = part ? "Some of the game's files on the USB drive are missing or not complete.\n\nExtract the disc again with Dolphin and copy the whole folder.\n\nLook again?"
             : k == GOOD ? "Try to copy the game again?"
