@@ -37,6 +37,8 @@ Play a level or two, then [open an issue](https://github.com/jpolo1224/smg2-ps3/
 3. Copy the extracted folder to a USB drive. It has the folders `sys` and `files` in it, and its name doesn't matter.
 4. Plug the drive in and start the game.
 
+**Why not the ISO itself?** Wii discs are encrypted, and the port doesn't include Nintendo's keys. Dolphin extracts the disc for you, and you only have to do it once.
+
 ## Controls
 
 | Button | What it does |
