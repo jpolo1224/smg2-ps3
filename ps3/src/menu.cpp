@@ -3,6 +3,7 @@
 #include "menu.h"
 #include "ps3_runtime.h"
 #include "font.h"
+#include "../gx/src/video/rsx/pad_pictures.h"
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -45,7 +46,15 @@ void giveOn(int id, int act) {  // button id lost act: if no other has it, the o
     for (int i = S_CROSS; i <= S_R2; i++) if (i != id && (!needed(set[i]) || holders(set[i]) > 1)) { set[i] = act; return; }
 }
 void standard(int i) { set[i] = SETTINGS[i].standard; }
-void apply() { const float v = set[S_VOLUME] / 100.0f; ps3_sound_volume(v * v); }
+// The game's pictures show the button that does it: the first one that has the action
+int s_shown[WII_KINDS];
+void showButtons() {
+    static constexpr int act[WII_KINDS] = {ACT_A, ACT_B, ACT_C, ACT_Z, 0, 0, 0, 0, ACT_SHAKE}, pad[] = {PAD_CROSS, PAD_CIRCLE, PAD_SQUARE, PAD_TRIANGLE, PAD_L1, PAD_R1, PAD_L2, PAD_R2};
+    int now[WII_KINDS] = {}; now[WII_PLUS] = PAD_START; now[WII_MINUS] = PAD_SELECT;
+    for (int k = 0; k < WII_KINDS; k++) for (int i = S_CROSS; act[k] && !now[k] && i <= S_R2; i++) if (set[i] == act[k]) now[k] = pad[i - S_CROSS];
+    if (memcmp(now, s_shown, sizeof now)) { memcpy(s_shown, now, sizeof now); g_pad_pictures_asked++; }
+}
+void apply() { showButtons(); const float v = set[S_VOLUME] / 100.0f; ps3_sound_volume(v * v); }
 void save() {
     FILE* f = fopen(FILE_AT ".part", "wb"); if (!f) return;
     for (int i = 0; i < S_COUNT; i++) fprintf(f, "%s %d\n", SETTINGS[i].key, set[i]);
@@ -53,6 +62,7 @@ void save() {
 }
 }
 int set[S_COUNT];
+extern "C" int pad_picture_for(int wii) { return wii >= 0 && wii < WII_KINDS ? s_shown[wii] : PAD_NONE; }
 void settings_load() {
     for (int i = 0; i < S_COUNT; i++) standard(i);
     if (FILE* f = fopen(FILE_AT, "rb")) {
