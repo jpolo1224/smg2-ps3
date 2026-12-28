@@ -56,6 +56,7 @@ problems | tee "$O/left.txt" | head -20
 [ -s "$O/left.txt" ] && exit 1
 tail -3 "$O/link.log"
 "$B-size" "$R/out/game.elf"
+grep -qE "0x0*10280 +ps3_game_code" "$O/game.map" || { echo "the game's code lies elsewhere than CODE_AT in tools/lift/lift.h says"; exit 1; }
 python3 -I "$R/tools/ctors.py" "$R/out/game.elf"
 "$B-objcopy" --strip-debug "$R/out/game.elf" "$O/small.elf"
 python3 -I "$R/tools/finish.py" "$O/small.elf" "$R/out/game/tables.bin" "$R/out/EBOOT.BIN"

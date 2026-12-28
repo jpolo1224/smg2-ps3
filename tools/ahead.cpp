@@ -1,9 +1,9 @@
 // ahead <rounds> <level.ev>... [-- <level.ev>...]: which of the game's loads could ask for something else that is needed soon after.
-// The files come from tools/cache.cpp (DUMP=). For every load that waits for memory, the loads before it at a fixed distance
+// The files come from tools/events.py. For every load that waits for memory, the loads before it at a fixed distance
 // from it are counted; the best one is taken, everything is gone through again, and so on. What comes out: place, distance,
 // cycles saved in each level (of those after -- as well, which were not looked at). USE=<file>: begin with those of a list.
 // The model: 32 KB with 4 ways, 256 KB with 8 (half of what a PS3 has: ours needs some too), 40 and 450 cycles; asking costs 4.
-// clang++ -O3 -std=c++17 -o out/ahead tools/ahead.cpp
+// MANY=<n>: n at a time, for the many small ones. clang++ -O3 -std=c++17 -o out/ahead tools/ahead.cpp
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -48,11 +48,18 @@ int main(int c, char** v) {
                 if (!l.e[k].kind && l.wait[k] >= 100) { had.clear(); int back = 0;
                     for (size_t q = ld.size(); q-- && back < 260; back++) { const Ev& e = l.e[ld[q]]; const float lead = l.at[k] - l.at[ld[q]]; if (l.at[ld[q]] == 0) continue; if (lead > 20000) break; const int d = int(l.e[k].a - e.a); if (d > 30000 || d < -30000 || lead < 60) continue;
                         const u64 key = u64(e.pc) << 32 | u32(d); if (find(had.begin(), had.end(), key) != had.end()) continue; had.push_back(key); G[key] += min(double(l.wait[k]), double(lead)); } }
-                if (!l.e[k].kind) ld.push_back(k); } });
+                if (!l.e[k].kind && l.e[k].pc) ld.push_back(k); } });
         for (auto& x : t) x.join();
-        unordered_map<u64, double> sum; for (auto& G : g) for (auto& e : G) if (e.second > 700) sum[e.first] += e.second;
+        unordered_map<u64, double> sum; for (auto& G : g) for (auto& e : G) if (e.second > (getenv("MANY") ? 300 : 700)) sum[e.first] += e.second;
         unordered_map<u32, u32> ran; for (size_t i = 0; i < learn; i++) for (auto& e : L[i].e) if (!e.kind) ran[e.pc]++;
-        vector<pair<double, u64>> o; for (auto& e : sum) { const double net = e.second - 4.0 * ran[u32(e.first >> 32)]; if (net > 2500 && find(dead.begin(), dead.end(), e.first) == dead.end()) o.push_back({net, e.first}); } sort(o.rbegin(), o.rend()); if (o.empty()) break;
+        vector<pair<double, u64>> o; for (auto& e : sum) { const double net = e.second - 4.0 * ran[u32(e.first >> 32)] - (getenv("MANY") ? 30.0 * double(learn) : 0); if (net > (getenv("MANY") ? 1500 : 2500) && find(dead.begin(), dead.end(), e.first) == dead.end()) o.push_back({net, e.first}); } sort(o.rbegin(), o.rend()); if (o.empty()) break;
+        // MANY=<n>: that many at a time, all or none (halves of it when they do not help); for the many small ones
+        if (const char* many = getenv("MANY")) { vector<pair<double, u64>> top; vector<u32> had;
+            for (auto& x : o) { const u32 p = u32(x.second >> 32); if (find(had.begin(), had.end(), p) != had.end()) continue; auto w = asks.find(p); if (w != asks.end() && w->second.size() >= 3) continue; had.push_back(p); top.push_back(x); if (top.size() == size_t(atoi(many))) break; }
+            if (top.empty()) break;
+            auto sift = [&](auto& self, size_t a, size_t b) -> void { Asks add = asks; for (size_t q = a; q < b; q++) add[u32(top[q].second >> 32)].push_back(int(u32(top[q].second))); auto with = all(add, false); double s = 0; for (size_t i = 0; i < learn; i++) s += now[i] - with[i];
+                if (s > (600.0 + 30.0 * double(learn)) * double(b - a)) { asks = add; now = with; return; } if (b - a <= 2) { for (size_t q = a; q < b; q++) dead.push_back(top[q].second); return; } self(self, a, (a + b) / 2); self(self, (a + b) / 2, b); };
+            sift(sift, 0, top.size()); now = all(asks, true); fprintf(stderr, "round %d:", n); for (size_t i = 0; i < L.size(); i++) fprintf(stderr, "%s %.3f", i == learn ? " |" : "", now[i] / 3.2e6); fputs("\n", stderr); continue; }
         // the best few, gone through in full
         vector<pair<double, u64>> top, good; for (auto& x : o) { bool near = false; for (auto& y : top) if (y.second >> 32 == x.second >> 32 && abs(int(u32(y.second)) - int(u32(x.second))) < 64) near = true; if (!near) top.push_back(x); if (top.size() == 8) break; }
         auto worth = [&](u64 which, vector<double>& r) { Asks a = asks; a[u32(which >> 32)].push_back(int(u32(which))); r = all(a, false); double s = 0, worst = 0; for (size_t i = 0; i < learn; i++) { s += now[i] - r[i]; worst = min(worst, now[i] - r[i]); } return worst > -1500 ? s : -1; };
@@ -62,5 +69,6 @@ int main(int c, char** v) {
             asks[u32(x.second >> 32)].push_back(int(u32(x.second))); printf("%08X %6d  ", u32(x.second >> 32), int(u32(x.second))); for (size_t i = 0; i < L.size(); i++) printf("%s%7.0f", i == learn ? "  | " : " ", now[i] - with[i]); puts(""); fflush(stdout); now = with; }
         now = all(asks, true);
     }
+    if (getenv("MANY")) for (auto& w : asks) for (int d : w.second) printf("%08X %6d\n", w.first, d);
     for (size_t i = 0; i < L.size(); i++) fprintf(stderr, "%s%s: %.3f ms -> %.3f ms\n", i >= learn ? "(not looked at) " : "", L[i].name, begin[i] / 3.2e6, now[i] / 3.2e6);
 }
