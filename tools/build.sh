@@ -3,7 +3,7 @@
 # (tools/game_object.sh, tools/link.sh).
 set -o pipefail
 export R=$(cd "$(dirname "$0")/.." && pwd); export O=$R/build; mkdir -p "$O/o"
-export CXX="$PS3DEV/ppu/bin/ppu-g++" AS="$PS3DEV/ppu/bin/ppu-gcc" I="-I$PSL1GHT/ppu/include -I$PSL1GHT/ppu/include/rsx -I$PS3DEV/ppu/include"
+export CXX="$PS3DEV/ppu/bin/ppu-g++" AS="$PS3DEV/ppu/bin/ppu-gcc" I="-I$PSL1GHT/ppu/include -I$PSL1GHT/ppu/include/rsx -I$PS3DEV/ppu/include -I$PS3DEV/portlibs/ppu/include"
 { ls "$R"/ps3/src/*.cpp "$R"/ps3/src/*.S "$R"/ps3/compat/*.c; find "$R/ps3/gx/src" -name '*.c'; } > "$O/part"
 # COUNT_BLOCKS=1: every block of our code counts how often it runs (tools/blocks.pl), for measuring
 # TRACE_LOADS=1: every load and store notes its address (tools/loads.pl), for the model of the caches
