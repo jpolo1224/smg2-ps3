@@ -24,6 +24,7 @@ Play a level or two, then [open an issue](https://github.com/jpolo1224/smg2-ps3/
 - **A second player.** Connect a second controller and press any action button to join as the Luma that helps Mario.
 - **Tilt on the left stick,** for rolling on the Star Ball and gliding with Fluzzard.
 - **A settings menu.** Press Select + Start to change the language, volume, buttons, pointer and vibration.
+- **HD texture packs.** The game converts them to the PS3's own texture format and keeps the result.
 - **A check of your game files.** A damaged file is named, so it can't leave you stuck on a loading screen.
 - **English, French and Spanish.** The game follows your console's language, or you can choose one.
 
@@ -42,6 +43,14 @@ Play a level or two, then [open an issue](https://github.com/jpolo1224/smg2-ps3/
 4. Plug the drive in and start the game.
 
 **Why not the ISO itself?** Wii discs are encrypted, and the port doesn't include Nintendo's keys. Dolphin extracts the disc for you, and you only have to do it once.
+
+## HD textures
+
+1. Get the **DDS** version of a pack made for Dolphin. PNG packs don't work. If it isn't a `.zip`, extract it and pack it again as one.
+2. Put the zip in a folder named `smg2` on a USB drive.
+3. Start the game with the drive plugged in and choose **Yes** when it asks.
+
+You can turn them off and on in the settings (Select + Start).
 
 ## Controls
 
@@ -71,6 +80,8 @@ On the title screen, press Cross and Circle together. You can change the buttons
 ## About the code
 
 No game file is in this repository. The game's code is translated on your own computer from your own disc.
+
+HD texture packs are read with code from [sms-pc-port](https://github.com/chasem-dev/sms-pc-port) by chasem-dev and contributors (MIT) and bcdec (MIT).
 
 `ps3/gx` is the renderer of [mkwps3](https://github.com/rooklz/mkwps3) by rooklz, with changes. Licence: GPL-3.0 or later (LICENSE), other notices are next to the files they are about.
 
