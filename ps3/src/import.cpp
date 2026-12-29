@@ -252,6 +252,39 @@ bool copyGame(const std::string& from, const Wanted& wanted, Content& content) {
     return ok;
 }
 
+// ---- HD textures: .zip files in a folder named smg2 on the drive, asked about once each
+void packs() {
+    const char* const list = PS3_USRDIR "/textures/asked.txt";
+    std::string asked;
+    if (FILE* f = fopen(list, "rb")) { std::vector<char> b(8192); asked.assign(b.data(), fread(b.data(), 1, b.size(), f)); fclose(f); }
+    for (const std::string& d : drives()) for (const std::string& n : names(d)) {
+        if (strcasecmp(n.c_str(), "smg2") || !isFolder(d + "/" + n)) continue;
+        for (const std::string& name : names(d + "/" + n)) {
+            const bool zip = ends(name, ".zip");
+            if (!zip && !ends(name, ".7z") && !ends(name, ".rar")) continue;
+            const File f{d + "/" + n + "/" + name, uint64_t(std::max<int64_t>(sizeOf(d + "/" + n + "/" + name), 0))};
+            const std::string to = PS3_USRDIR "/textures/" + name, line = name + " " + std::to_string(f.size) + "\n";
+            if (!f.size || sizeOf(to) >= 0 || asked.find(line) != std::string::npos) continue;
+            mkdir(PS3_USRDIR "/textures", 0777);
+            char say[400]; bool yes = false;
+            if (zip) {
+                snprintf(say, sizeof say, "HD textures found on the USB drive:\n%.100s (%u MB)\n\nCopy them to the console?", name.c_str(), unsigned((f.size + (1 << 20) - 1) >> 20));
+                yes = ask(say, true);
+            } else {
+                snprintf(say, sizeof say, "%.100s can not be read as it is.\n\nFor HD textures, unpack it on a computer and pack the files as a .zip.", name.c_str());
+                ask(say, false);
+            }
+            if (!yes) { if (FILE* o = fopen(list, "ab")) { fputs(line.c_str(), o); fclose(o); } continue; }
+            if (!enough(f.size)) continue;
+            char* piece = static_cast<char*>(memalign(128, PIECE)); bool ok = false;
+            if (piece) { Bar bar("Copying the HD textures. Leave the USB drive plugged in.", f.size); Sum sum; ok = copy(f, to + ".part", piece, bar, sum); }
+            free(piece);
+            ok = ok && !rename((to + ".part").c_str(), to.c_str());
+            ps3_log("[import] HD textures %s\n", ok ? "copied" : "could not be copied");
+            if (!ok) { remove((to + ".part").c_str()); ask(FAILED, false); }
+        }
+    }
+}
 }  // namespace
 
 bool import_files() {
@@ -279,5 +312,6 @@ bool import_files() {
             : "The game's files were not found.\n\nExtract your own disc (US version) with Dolphin on a computer, copy that folder to a USB drive and plug it in.\n\nLook again?";
         if (!ask(why, true)) return false;
     }
+    packs();
     return true;
 }

@@ -14,6 +14,7 @@ part() { printf '\n\n======== %s ========\n\n' "$1"; cat "$2"; }
 { echo "Super Mario Galaxy 2 for PlayStation 3. Source code: https://github.com/jpolo1224/smg2-ps3"
   part "This port, and the renderer of mkwps3 by rooklz (GPL-3.0)" "$R/LICENSE"
   part "The renderer's notices" "$R/ps3/gx/THIRD-PARTY-NOTICES.md"
+  part "Reading texture packs (MIT)" "$R/ps3/src/LICENSE.packs"
   part "PS3 compatibility code" "$R/ps3/compat/LICENSE"
   part "Roboto, the letters of the settings (Apache License 2.0)" "$R/ps3/licenses/Roboto.txt"
   part "PSL1GHT and its RSX library" "$R/ps3/gx/src/librsx/LICENSE"; } > "$D/USRDIR/licenses.txt"

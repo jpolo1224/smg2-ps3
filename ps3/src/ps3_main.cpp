@@ -5,6 +5,7 @@
 #include "ios.h"
 #include "menu.h"
 #include "ps3_runtime.h"
+#include "hd_textures.h"
 #include <ctime>
 #include <cstdio>
 #include <cstdlib>
@@ -65,7 +66,7 @@ void* run(void*) {
     if (!import_files()) ps3_quit("no game to play");
     loadGame(); ps3_start_shared_block(); lowMemory();
     ps3_log("[ps3] the game is in memory\n");
-    settings_load(); kernel_start(); hw_start(); ios_start(); gx::start();
+    settings_load(); hd_start(); kernel_start(); hw_start(); ios_start(); gx::start();
     pthread_t w; pthread_create(&w, nullptr, watch, nullptr);
     static CpuContext cpu; cpu.gpr[1] = 0x817C0000u;
     ps3_log("[ps3] entering the game\n");

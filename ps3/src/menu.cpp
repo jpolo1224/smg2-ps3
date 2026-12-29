@@ -3,6 +3,7 @@
 #include "menu.h"
 #include "ps3_runtime.h"
 #include "font.h"
+#include "hd_textures.h"
 #include "../gx/src/video/rsx/pad_pictures.h"
 #include <atomic>
 #include <cstdio>
@@ -35,7 +36,8 @@ const Setting SETTINGS[S_COUNT] = {
     {"cross", "Cross", 0, 5, 1, ACT_A, ACTS}, {"circle", "Circle", 0, 5, 1, ACT_B, ACTS}, {"square", "Square", 0, 5, 1, ACT_SHAKE, ACTS}, {"triangle", "Triangle", 0, 5, 1, ACT_C, ACTS},
     {"l1", "L1", 0, 5, 1, ACT_Z, ACTS}, {"r1", "R1", 0, 5, 1, ACT_B, ACTS}, {"l2", "L2", 0, 5, 1, ACT_Z, ACTS}, {"r2", "R2", 0, 5, 1, ACT_B, ACTS},
     {"pointer_speed", "Pointer speed", 40, 200, 10, 100, nullptr}, {"pointer_turned", "Pointer up and down swapped", 0, 1, 1, 0, OFF_ON}, {"dead_zone", "Stick dead zone", 5, 50, 1, 18, nullptr},
-    {"vibration", "Vibration", 0, 1, 1, 1, OFF_ON}, {"vibration_strength", "Vibration strength", 10, 100, 10, 100, nullptr}};
+    {"vibration", "Vibration", 0, 1, 1, 1, OFF_ON}, {"vibration_strength", "Vibration strength", 10, 100, 10, 100, nullptr},
+    {"hd_textures", "HD textures", 0, 1, 1, 1, OFF_ON}};
 // Without A nobody gets past the title: what the game cannot be played without always stays on a button
 const int NEEDED[] = {ACT_A, ACT_B, ACT_Z, ACT_SHAKE};
 int holders(int act) { int n = 0; for (int i = S_CROSS; i <= S_R2; i++) n += set[i] == act; return n; }
@@ -193,12 +195,13 @@ void pictures() {  // ours: four bits a dot, in tiles of 8 x 8
 
 enum { DO_BACK = 100, DO_STANDARD };
 struct Tab { const char* name; short rows[12]; const char* note; };
-const Tab TABS[] = {
-    {"Game", {S_LANGUAGE, S_VOLUME, S_RUMBLE, S_RUMBLE_SIZE, DO_STANDARD, DO_BACK, -1}, "A new language starts the next time you open the game."},
+Tab TABS[] = {
+    {"Game", {S_LANGUAGE, S_VOLUME, S_RUMBLE, S_RUMBLE_SIZE, S_HD, DO_STANDARD, DO_BACK, -1}, "A new language starts the next time you open the game."},
     {"Buttons", {S_CROSS, S_CIRCLE, S_SQUARE, S_TRIANGLE, S_L1, S_R1, S_L2, S_R2, DO_STANDARD, DO_BACK, -1}, "Jump, Star Bits, crouch and spin always stay on a button."},
     {"Sticks", {S_POINTER, S_POINTER_TURNED, S_DEAD, DO_STANDARD, DO_BACK, -1}, "The right stick moves the pointer. Pressing it in puts the pointer back in the middle."}};
 constexpr int TAB_COUNT = sizeof TABS / sizeof *TABS;
 int s_tab, s_row;
+void withoutPack() { short* r = TABS[0].rows; while (*r != S_HD) r++; do *r = r[1]; while (*r++ >= 0); }  // no texture pack: nothing to turn on
 int rows() { int n = 0; while (TABS[s_tab].rows[n] >= 0) n++; return n; }
 void close() { menu_open = false; save(); }
 
@@ -239,7 +242,7 @@ void paint() {
 bool menu_open;
 void menu_input(unsigned held) {
     static unsigned was; static int again; unsigned hit = held & ~was; was = held;
-    if (hit & M_OPEN) { if (menu_open) close(); else { static bool made; if (!made) { made = true; pictures(); } menu_open = true; s_row = 0; } hit = 0; }
+    if (hit & M_OPEN) { if (menu_open) close(); else { static bool made; if (!made) { made = true; pictures(); if (!hd_have()) withoutPack(); } menu_open = true; s_row = 0; } hit = 0; }
     if (!menu_open) { if (s_newest.load(std::memory_order_relaxed) >= 0) s_newest.store(-1, std::memory_order_release); return; }
     if (held & 15) { if (hit & 15) again = 24; else if (--again <= 0) { hit |= held & 15; again = 5; } }
     if (hit & (M_PREV | M_NEXT)) { s_tab = (s_tab + (hit & M_NEXT ? 1 : TAB_COUNT - 1)) % TAB_COUNT; s_row = 0; hit = 0; }

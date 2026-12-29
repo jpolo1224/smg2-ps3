@@ -14,6 +14,5 @@ int hd_drop(void);                                       /* graphics memory is n
 }
 int hd_start();       /* looks for packs: how many pictures there are */
 bool hd_have();
-namespace settings_overlay::settings { bool TextureReplacements() noexcept; void SetTextureReplacements(bool on) noexcept; }  // settings.cpp
 #endif
 #endif
