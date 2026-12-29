@@ -1,5 +1,9 @@
 <h1 align="center">Super Mario Galaxy 2 for PlayStation 3</h1>
 
+<p align="center">
+  <a href="https://discord.gg/RJD3N5F3x9"><b>Join our Discord</b></a> for help, news and feedback
+</p>
+
 Super Mario Galaxy 2 on the PlayStation 3. It isn't an emulator: the Wii and the PS3 both have PowerPC processors, so the game's own code runs directly on the console.
 
 ## How you can help
