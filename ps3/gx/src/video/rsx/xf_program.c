@@ -165,10 +165,14 @@ static void emit_normalize(VPEmitter *e, unsigned dst, VPSrc src,
     vp_emit_vec(e, VP_VEC_ADD, scratch, 0, VP_MASK_X, 0,
                 vp_swizzle(vp_temp(scratch), 0, 0, 0, 0),
                 vp_swizzle(vp_temp(scratch), 1, 1, 1, 1), vp_none());
-    vp_emit_sca(e, VP_SCA_RSQ, scratch, 0, VP_MASK_X,  0,
+    /* Into another component than the one it reads, as emit_light does. On a
+     * PS3 (0.96) Bowser, whose normals have length 5, looks exactly as he does
+     * in an emulator with this function left out for normals; why it has no
+     * effect there is not known. xf_normal_scale is what makes up for it. */
+    vp_emit_sca(e, VP_SCA_RSQ, scratch, 0, VP_MASK_Z,  0,
                 vp_swizzle(vp_temp(scratch), 0, 0, 0, 0));
     vp_emit_vec(e, VP_VEC_MUL, dst, 0, VP_MASK_X | VP_MASK_Y | VP_MASK_Z, 0,
-                src, vp_swizzle(vp_temp(scratch), 0, 0, 0, 0), vp_none());
+                src, vp_swizzle(vp_temp(scratch), 2, 2, 2, 2), vp_none());
 }
 
 /* ------------------------------------------------------------------ */
@@ -269,11 +273,11 @@ static void emit_light(VPEmitter *e, unsigned light, unsigned attn,
         vp_emit_vec(e, VP_VEC_MAX, XR_TMP2, 0, VP_MASK_W, 0,
                     vp_temp(XR_TMP2), vp_zero_src(), vp_none());
 
-        vp_emit_sca(e, VP_SCA_RCP, XR_TMP, 0, VP_MASK_W, 0,
+        vp_emit_sca(e, VP_SCA_RCP, XR_TMP, 0, VP_MASK_Z, 0,
                     vp_swizzle(vp_temp(XR_TMP), 3, 3, 3, 3));
         vp_emit_vec(e, VP_VEC_MUL, XR_TMP, 0, VP_MASK_X, 0,
                     vp_swizzle(vp_temp(XR_TMP2), 3, 3, 3, 3),
-                    vp_swizzle(vp_temp(XR_TMP), 3, 3, 3, 3), vp_none());
+                    vp_swizzle(vp_temp(XR_TMP), 2, 2, 2, 2), vp_none());
     } else if (attn == 1) {
         /* Specular: the light's direction is the half angle, and the same
          * angle feeds both quadratics:
@@ -303,11 +307,11 @@ static void emit_light(VPEmitter *e, unsigned light, unsigned attn,
                     vp_swizzle(vp_temp(XR_TMP), 0, 0, 0, 0), vp_zero_src(), vp_none());
         vp_emit_vec(e, VP_VEC_DP3, XR_TMP, 0, VP_MASK_W, 0,
                     vp_const(base + XF_LIGHT_DISTATT), vp_temp(XR_TMP2), vp_none());
-        vp_emit_sca(e, VP_SCA_RCP, XR_TMP, 0, VP_MASK_W, 0,
+        vp_emit_sca(e, VP_SCA_RCP, XR_TMP, 0, VP_MASK_Z, 0,
                     vp_swizzle(vp_temp(XR_TMP), 3, 3, 3, 3));
         vp_emit_vec(e, VP_VEC_MUL, XR_TMP, 0, VP_MASK_X, 0,
                     vp_swizzle(vp_temp(XR_TMP), 0, 0, 0, 0),
-                    vp_swizzle(vp_temp(XR_TMP), 3, 3, 3, 3), vp_none());
+                    vp_swizzle(vp_temp(XR_TMP), 2, 2, 2, 2), vp_none());
         if (diffuse != 0)
             vp_emit_vec(e, VP_VEC_MUL, XR_TMP, 0, VP_MASK_X, 0,
                         vp_swizzle(vp_temp(XR_TMP), 0, 0, 0, 0),
@@ -757,6 +761,22 @@ void xf_material_constants(const XFState *xf, f32 material[8], f32 ambient[8])
         ambient[c * 4 + 2] = of[a >> 8 & 0xFFu];
         ambient[c * 4 + 3] = of[a & 0xFFu];
     }
+}
+
+/* What makes the normals that a matrix turns about as long as those of a model
+ * that is not scaled: games give the hardware the matrix of the places, scale
+ * and all, and leave the length to it. The program sees to it as well; this
+ * way nothing depends on that alone (see emit_normalize). All of a matrix
+ * alike, so that normals keep their directions whatever its axes. */
+f32 xf_normal_scale(const XFState *xf, unsigned posmtx_idx)
+{
+    const u32 *raw = &xf->mem[0x0400u + 3u * (posmtx_idx & 31u)];
+    f32 s = 0.0f;
+    unsigned k;
+    for (k = 0; k < 9; k++) { const f32 v = xf_float(raw[k]); s += v * v; }
+    s *= 1.0f / 3.0f;
+    if (!(s > 1e-12f && s < 1e12f) || (s > 0.998f && s < 1.002f)) return 1.0f;    /* also when it is no number */
+    return 1.0f / (f32)sqrt((double)s);
 }
 
 void xf_normal_matrix(const XFState *xf, unsigned posmtx_idx, f32 out[12])

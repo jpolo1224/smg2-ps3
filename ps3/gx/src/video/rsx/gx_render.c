@@ -5173,16 +5173,25 @@ decode_done:
              * programs that light or generate from the normal. */
             if (sh->xinfo->uses_posmtx) {
                 rsx_vpc_rows(XF_CONST_POSMTX, 3, m0, m1, m2, zero);
+                /* Of a shape with bones its first one's: they are scaled alike. Its
+                 * normals stay as they are in memory, texture coordinates are made
+                 * from them too. */
+                const f32 even = xf_normal_scale(&g->xf, posmtx_idx == 0xFFu ? mem_read8(data_addr) & 0x3Fu : posmtx_idx);
                 if (posmtx_idx == 0xFFu) {
-                    rsx_vpc_rows(XF_CONST_NRMMTX, 3, m0, m1, m2, zero);
+                    if (even == 1.0f) rsx_vpc_rows(XF_CONST_NRMMTX, 3, m0, m1, m2, zero);
+                    else rsx_vpc_rows(XF_CONST_NRMMTX, 3, (vector float){even, 0.0f, 0.0f, 0.0f}, (vector float){0.0f, even, 0.0f, 0.0f},
+                                      (vector float){0.0f, 0.0f, even, 0.0f}, zero);
                 } else {
                     /* Three packed rows of three (xf_normal_matrix). */
                     const u32 *nraw = &g->xf.mem[0x0400u + 3u * (posmtx_idx & 31u)];
                     const vector unsigned int xyz = (vector unsigned int){~0u, ~0u, ~0u, 0u};
-                    rsx_vpc_rows(XF_CONST_NRMMTX, 3,
-                                 vec_and(vld_u(nraw), (vector float)xyz),
-                                 vec_and(vld_u(nraw + 3), (vector float)xyz),
-                                 vec_and(vld_u(nraw + 6), (vector float)xyz), zero);
+                    vector float n0 = vec_and(vld_u(nraw), (vector float)xyz), n1 = vec_and(vld_u(nraw + 3), (vector float)xyz),
+                                 n2 = vec_and(vld_u(nraw + 6), (vector float)xyz);
+                    if (even != 1.0f) {
+                        const vector float ev = (vector float){even, even, even, even};
+                        n0 = vec_madd(n0, ev, zero); n1 = vec_madd(n1, ev, zero); n2 = vec_madd(n2, ev, zero);
+                    }
+                    rsx_vpc_rows(XF_CONST_NRMMTX, 3, n0, n1, n2, zero);
                 }
             }
             (void)M; (void)C; (void)c2; (void)k2; (void)cv;

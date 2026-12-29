@@ -153,6 +153,7 @@ typedef struct {
 void xf_light_constants(const XFState *xf, unsigned light, f32 out[20]);
 void xf_material_constants(const XFState *xf, f32 material[8], f32 ambient[8]);
 void xf_normal_matrix(const XFState *xf, unsigned posmtx_idx, f32 out[12]);
+f32 xf_normal_scale(const XFState *xf, unsigned posmtx_idx);   /* times this its normals have length 1 */
 void xf_fog_constants(const BPState *bp, f32 out[4]);
 
 /* Generate a vertex program for the current transform configuration. Returns 0
