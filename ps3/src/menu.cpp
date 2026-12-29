@@ -28,7 +28,7 @@ extern "C" void gx_overlay_end(void);
 // ---- the settings
 #define FILE_AT PS3_USRDIR "/settings.txt"
 namespace {
-const char *const OFF_ON[] = {"Off", "On"}, *const LANGUAGES[] = {"The console's", "English", "French", "Spanish"},
+const char *const OFF_ON[] = {"Off", "On"}, *const MOVES[] = {"Left stick", "D-pad", "D-pad, swapped"}, *const LANGUAGES[] = {"The console's", "English", "French", "Spanish"},
     *const ACTS[] = {"Nothing", "A (jump, OK)", "B (Star Bits, back)", "Z (crouch)", "C (camera)", "Shake (spin)"};
 struct Setting { const char *key, *name; int low, high, step, standard; const char* const* names; };
 const Setting SETTINGS[S_COUNT] = {
@@ -37,7 +37,7 @@ const Setting SETTINGS[S_COUNT] = {
     {"l1", "L1", 0, 5, 1, ACT_Z, ACTS}, {"r1", "R1", 0, 5, 1, ACT_B, ACTS}, {"l2", "L2", 0, 5, 1, ACT_Z, ACTS}, {"r2", "R2", 0, 5, 1, ACT_B, ACTS},
     {"pointer_speed", "Pointer speed", 40, 200, 10, 100, nullptr}, {"pointer_turned", "Pointer up and down swapped", 0, 1, 1, 0, OFF_ON}, {"dead_zone", "Stick dead zone", 5, 50, 1, 18, nullptr},
     {"vibration", "Vibration", 0, 1, 1, 1, OFF_ON}, {"vibration_strength", "Vibration strength", 10, 100, 10, 100, nullptr},
-    {"hd_textures", "HD textures", 0, 1, 1, 1, OFF_ON}};
+    {"hd_textures", "HD textures", 0, 1, 1, 1, OFF_ON}, {"move_with", "Move with", 0, 2, 1, 0, MOVES}};
 // Without A nobody gets past the title: what the game cannot be played without always stays on a button
 const int NEEDED[] = {ACT_A, ACT_B, ACT_Z, ACT_SHAKE};
 int holders(int act) { int n = 0; for (int i = S_CROSS; i <= S_R2; i++) n += set[i] == act; return n; }
@@ -198,7 +198,7 @@ struct Tab { const char* name; short rows[12]; const char* note; };
 Tab TABS[] = {
     {"Game", {S_LANGUAGE, S_VOLUME, S_RUMBLE, S_RUMBLE_SIZE, S_HD, DO_STANDARD, DO_BACK, -1}, "A new language starts the next time you open the game."},
     {"Buttons", {S_CROSS, S_CIRCLE, S_SQUARE, S_TRIANGLE, S_L1, S_R1, S_L2, S_R2, DO_STANDARD, DO_BACK, -1}, "Jump, Star Bits, crouch and spin always stay on a button."},
-    {"Sticks", {S_POINTER, S_POINTER_TURNED, S_DEAD, DO_STANDARD, DO_BACK, -1}, "The right stick moves the pointer. Pressing it in puts the pointer back in the middle."}};
+    {"Sticks", {S_MOVE, S_POINTER, S_POINTER_TURNED, S_DEAD, DO_STANDARD, DO_BACK, -1}, "The right stick moves the pointer. Pressing it in puts the pointer back in the middle."}};
 constexpr int TAB_COUNT = sizeof TABS / sizeof *TABS;
 int s_tab, s_row;
 void withoutPack() { short* r = TABS[0].rows; while (*r != S_HD) r++; do *r = r[1]; while (*r++ >= 0); }  // no texture pack: nothing to turn on

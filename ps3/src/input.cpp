@@ -35,6 +35,13 @@ bool does(const padData& p, int act) {
     const auto is = [&](unsigned on, int button) { return on && set[button] == act; };
     return is(p.BTN_CROSS, S_CROSS) || is(p.BTN_CIRCLE, S_CIRCLE) || is(p.BTN_SQUARE, S_SQUARE) || is(p.BTN_TRIANGLE, S_TRIANGLE) || is(p.BTN_L1, S_L1) || is(p.BTN_R1, S_R1) || is(p.BTN_L2, S_L2) || is(p.BTN_R2, S_R2);
 }
+// Walking with the D-pad: it pushes the left stick all the way, and the stick is nothing (it may be broken) or the D-pad
+void directions(padData& p) {
+    if (!set[S_MOVE] || p.len <= 0) return;
+    const int x = int(p.ANA_L_H & 255) - 128, y = int(p.ANA_L_V & 255) - 128, right = !!p.BTN_RIGHT - !!p.BTN_LEFT, down = !!p.BTN_DOWN - !!p.BTN_UP, far = right && down ? 90 : 127;
+    p.ANA_L_H = unsigned(128 + right * far); p.ANA_L_V = unsigned(128 + down * far); const bool swapped = set[S_MOVE] == 2;
+    p.BTN_LEFT = swapped && x < -70; p.BTN_RIGHT = swapped && x > 70; p.BTN_UP = swapped && y < -70; p.BTN_DOWN = swapped && y > 70;
+}
 uint32_t buttons(const Player& s) {
     const padData& p = s.pad; uint32_t b = 0; if (p.len <= 0) return 0;
     if (does(p, ACT_A)) b |= A; if (does(p, ACT_B)) b |= B;
@@ -168,9 +175,9 @@ void input_field() {
     }
     two.pad = two.real; if (played(two)) two.joined = true;
     if (two.pad.len > 0 && (buttons(two) || does(two.pad, ACT_SHAKE))) two.joined = true;
-    if (played(one)) s_taken = false;
+    if (played(one)) { s_taken = false; directions(one.pad); }
     else if (one.here) {
-        one.pad = one.real; const padData& real = one.real;
+        one.pad = one.real; directions(one.pad); const padData& real = one.real;
         static int owed; static bool was; const bool start = real.len > 0 && real.BTN_START;  // pressing Start is enough, it need not be held
         if (start && !was && !paused()) owed = PAUSES; was = start; if (owed > 0) { owed--; if (!real.BTN_SELECT && !menu_open) s_pad.BTN_START = 1; }
         if (s_taken) std::memset(&s_pad, 0, sizeof s_pad);

@@ -75,7 +75,7 @@ You can turn them off and on in the settings (Select + Start).
 | Cross | Freeze an enemy, OK |
 | Square | Spin |
 
-On the title screen, press Cross and Circle together. You can change the buttons in the settings.
+On the title screen, press Cross and Circle together. You can change the buttons in the settings. **Move with**, on the Sticks page, moves Mario with the D-pad instead of the left stick.
 
 ## About the code
 
