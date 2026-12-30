@@ -5109,7 +5109,8 @@ decode_done:
 
         {
             /* All in vector registers: rows are loaded straight from XF
-             * memory, the projection is cached until its registers change,
+             * memory, the projection is cached until its registers change
+             * (the depth range, 0x101C and 0x101F, is folded into it),
              * and rsx_vpc_rows compares and uploads without a store/load
              * round trip (rsx_shader.h). */
             static vector float s_P[4];
@@ -5121,7 +5122,7 @@ decode_done:
             {
                 const u32 *const pf = (const u32 *)g->xf.projection;    /* its bits, where they lie */
                 const u32 p0 = pf[0], p1 = pf[1], p2 = pf[2], p3 = pf[3], p4 = pf[4], p5 = pf[5], p6 = g->xf.projection_orthographic,
-                          p7 = g->xf.mem[0x101A], p8 = g->xf.mem[0x101D], p9 = g->xf.mem[0x1019], p10 = g->xf.mem[0x101C], p11 = (u32)g_gx_state_mask;
+                          p7 = g->xf.mem[0x101A], p8 = g->xf.mem[0x101F], p9 = g->xf.mem[0x1019], p10 = g->xf.mem[0x101C], p11 = (u32)g_gx_state_mask;
                 if (!s_pkey_valid || ((p0 ^ s_pkey[0]) | (p1 ^ s_pkey[1]) | (p2 ^ s_pkey[2]) | (p3 ^ s_pkey[3]) | (p4 ^ s_pkey[4]) | (p5 ^ s_pkey[5]) |
                                       (p6 ^ s_pkey[6]) | (p7 ^ s_pkey[7]) | (p8 ^ s_pkey[8]) | (p9 ^ s_pkey[9]) | (p10 ^ s_pkey[10]) | (p11 ^ s_pkey[11]))) {
                     gx_projection_matrix(&g->xf, P);
