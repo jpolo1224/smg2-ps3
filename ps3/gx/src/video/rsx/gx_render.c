@@ -3697,7 +3697,11 @@ static void gx_projection_matrix(const XFState *xf, f32 m[16])
              * k_max. Replacing both coefficients with 1 in that case pinned
              * near geometry to ndc z = 1, the clip boundary. Clamp far and
              * keep the real range. */
-            if (!(range2 > 0.0009765625f && range2 <= 1.0f))
+            /* A range of nought is a real one: with the far offset at 1 the
+             * title sends what it draws to the very back, so that the sky,
+             * drawn later, covers it (Galaxy 2 hides its unlit roads so). Only
+             * a viewport nobody has set yet, all noughts, gets the default. */
+            if (!(range2 >= 0.0f && range2 <= 1.0f) || (range2 == 0.0f && far2 == 0.0f))
                 range2 = 1.0f;
             if (far2 < 0.0f) far2 = 0.0f;
             if (far2 > 1.0f) far2 = 1.0f;
