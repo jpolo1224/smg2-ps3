@@ -1162,6 +1162,14 @@ static void efb_copy_resolve(const BPCopy *copy, u32 pe_control)
         if (dh < 1) dh = 1;
         if (dw > 2048) dw = 2048;
         if (dh > 2048) dh = 2048;
+        /* Galaxy 2's glow: a quarter of the screen, of which it keeps what is
+         * brighter than a limit. With more dots than the Wii's 160 x 114 the
+         * specks between leaves, which the Wii averages away, pass it one by
+         * one: twice the glow under Tall Trunk's tree, and a restless one. */
+        if (!e->depth && copy->width == 160 && copy->height == 114) {
+            if (dw > 160) dw = 160;
+            if (dh > 114) dh = 114;
+        }
         full_w = dw; full_h = dh;
         /* There was no room for the whole of it a moment ago: look again later. */
         if (sf->small && (sf->addr != e->addr || s_tex_frame - sf->small_at >= 120u))
@@ -5230,10 +5238,15 @@ decode_done:
         }
 
         /* Post-transform ("dual") matrices, for the texgens that select one.
-         * Three rows of four out of the post-matrix memory at 0x0500. */
+         * Three rows of four out of the post-matrix memory at 0x0500. All
+         * eight of them: a corner has only four coordinates of its own, but
+         * one coordinate can go through eight matrices. Galaxy 2's glow reads
+         * a picture at six and at eight places at once that way; without
+         * theirs the last ones all read its first texel, and a leaf shining
+         * there made the whole screen white. */
         if (sh->xinfo->post_used && !g_xf_mirror) {   /* mirror: XFM_POST */
             unsigned n2;
-            for (n2 = 0; n2 < RENDER_VERTEX_TEXCOORDS; n2++) {
+            for (n2 = 0; n2 < GX_NUM_TEXCOORD; n2++) {
                 f32 Q[12];
                 unsigned idx, rr, cc4;
                 const u32 *praw;
