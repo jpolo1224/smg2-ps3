@@ -867,23 +867,37 @@ static float ztexture_depth(const BPState *bp)
     return -1.0f;
 }
 
+/* Galaxy 2 draws what makes its dark galaxies dark with a depth range of one step of 2^24, or none, at the nearest or
+ * the furthest depth. Ranges are never negative here; all noughts is a viewport nobody has set. */
+static int depth_is_flat(const XFState *xf)
+{
+    return xf->viewport_scale[2] >= 0.0f && xf->viewport_scale[2] <= 1.0f && xf->viewport_offset[2] > 0.0f;
+}
+
 static void apply_view_state(gcmContextData *c, const GXState *g)
 {
     const XFState *xf = &g->xf;
     const BPState *bp = &g->bp;
     /* What all of this comes from. Nearly every shape has what the one before had, and then there is nothing to do. */
-    static u32 from[11];
+    static u32 from[12];
     const u32 *const v_ = xf->mem + XF_VIEWPORT, *const r_ = bp->raw;
+    /* A depth range of one step or none: all of a shape lies at the far offset. The viewport says so by itself, and the
+     * shape stays in the middle of the clip volume: at its very edge the RSX may round it out. */
+    const u32 flat_ = depth_is_flat(&g->xf) ? v_[5] : 0u;
     if (s_view.valid && !(r_[0xF5] & 0xCu) && from[0] == v_[0] && from[1] == v_[1] && from[2] == v_[3] && from[3] == v_[4] &&
         from[4] == r_[BP_SCISSOR_TL] && from[5] == r_[BP_SCISSOR_BR] && from[6] == r_[BP_SCISSOR_OFFSET] &&
         from[7] == (rsx_efb_width() << 16 | rsx_efb_height()) && from[8] == (g_rsx.width << 16 | g_rsx.height) &&
-        from[9] == (s_efb_w << 16 | s_efb_h) && from[10] == (u32)g_gx_state_mask)
+        from[9] == (s_efb_w << 16 | s_efb_h) && from[10] == (u32)g_gx_state_mask && from[11] == flat_)
         return;
-    #define VIEW_FROM() do { from[0] = v_[0]; from[1] = v_[1]; from[2] = v_[3]; from[3] = v_[4]; from[4] = r_[BP_SCISSOR_TL];      \
+    #define VIEW_FROM() do { from[11] = flat_; from[0] = v_[0]; from[1] = v_[1]; from[2] = v_[3]; from[3] = v_[4]; from[4] = r_[BP_SCISSOR_TL];      \
         from[5] = r_[BP_SCISSOR_BR]; from[6] = r_[BP_SCISSOR_OFFSET]; from[7] = rsx_efb_width() << 16 | rsx_efb_height();             \
         from[8] = g_rsx.width << 16 | g_rsx.height; from[9] = s_efb_w << 16 | s_efb_h; from[10] = (u32)g_gx_state_mask;              \
         if (r_[0xF5] & 0xCu) from[10] = ~from[10]; } while (0)       /* a depth out of a texture: work it out again */
-    const float zt = ztexture_depth(&g->bp);
+    float zt = ztexture_depth(&g->bp);
+    if (zt < 0.0f && flat_) {
+        zt = xf->viewport_offset[2] / 16777215.0f;
+        zt = zt < 0.0f ? 0.0f : zt > 1.0f ? 1.0f : zt;
+    }
     float fw = xf->viewport_scale[0] * 2.0f;
     float fh = xf->viewport_scale[1] * -2.0f;
     /* The scissor offset moves the whole picture on its way into the EFB, the
@@ -3716,7 +3730,9 @@ static void gx_projection_matrix(const XFState *xf, f32 m[16])
                 range2 = 1.0f;
             if (far2 < 0.0f) far2 = 0.0f;
             if (far2 > 1.0f) far2 = 1.0f;
-            for (c = 0; c < 4; c++)
+            if (depth_is_flat(xf))          /* apply_view_state's viewport has the depth */
+                m[8] = m[9] = m[10] = m[11] = 0.0f;
+            else for (c = 0; c < 4; c++)
                 m[8 + c] = (2.0f * far2 - 1.0f) * m[12 + c]
                          + 2.0f * range2 * m[8 + c];
         }
