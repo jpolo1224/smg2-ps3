@@ -188,9 +188,17 @@ static void *tex_memalign(u32 align, u32 bytes)
         return NULL;                    /* looked just now; what the HD pictures give back takes seven */
     tex_quarantine_reap(s_tex_frame, 1);
     m = rsxMemalign(align, bytes);
-    for (a = 0; !m && a < 4; a++) {
-        if (a < 3)                      /* a copy cannot be made again from the disc: never one just used */
-            copies += efb_surf_let_go(k_age[a]) + sheets_let_go(k_age[a]);
+    /* A texture is made again when it is needed. A copy of the screen is not:
+     * some are drawn once and used for as long as the course lasts. So copies
+     * something may still show go only when no texture is left to. */
+    for (a = 0; !m && a < 7; a++) {
+        if (a >= 4) {
+            copies += efb_surf_let_go(k_age[a - 4]);
+            tex_quarantine_reap(s_tex_frame, 1);
+            m = rsxMemalign(align, bytes);
+            continue;
+        }
+        copies += efb_surf_let_go(0) + sheets_let_go(k_age[a]);   /* those nothing can show any more */
         for (i = 0; i < TEXCACHE_SLOTS; i++) {
             TexEntry *e = &s_texcache[i];
             if (!e->valid || !e->pixels || s_tex_frame - e->hash_frame < k_age[a])
@@ -1367,7 +1375,22 @@ has_room:
         u32 lines = (u32)(src_y - (float)first + src_h + 0.999f);
         if (lines > (u32)sc.inH - first) lines = (u32)sc.inH - first;
         sc.offset += first * sc.pitch;
-        sc.inY = rsxGetFixedUint16(src_y - (float)first);
+        {   /* A smoothed copy must not begin on the edge between two dots: there the
+             * console mixes in half of the dot before it, which belongs to whatever
+             * lies beside the copied part. In Galaxy 1's glow that was a neighbouring
+             * step of the same effect, and a lit panel came out as a red block at the
+             * left of the screen. So it begins in the middle of what goes into the
+             * first dot, but inside the same whole dot: emulators round down to that. */
+            const float fx = src_x - (float)(u32)src_x, fy = src_y - (float)first;
+            float ax = 0.0f, ay = 0.0f;
+            if (sc.interp == GCM_TRANSFER_INTERPOLATOR_LINEAR) {
+                ax = src_w / (float)sf->store_w * 0.5f; ay = src_h / (float)sf->store_h * 0.5f;
+                if (ax > 0.9375f - fx) ax = fx < 0.9375f ? 0.9375f - fx : 0.0f;
+                if (ay > 0.9375f - fy) ay = fy < 0.9375f ? 0.9375f - fy : 0.0f;
+            }
+            sc.inX = rsxGetFixedUint16(src_x + ax);
+            sc.inY = rsxGetFixedUint16(fy + ay);
+        }
         sc.inH = (u16)lines;
     }
 
