@@ -3515,7 +3515,10 @@ static void apply_pipeline_state(gcmContextData *c, const BPState *bp)
 
 after_blend:
     /* --- alpha test ------------------------------------------------ */
-    if (alpha_test_to_gcm(&bp->alpha_test, &afunc, &aref)) {
+    unsigned const_alpha;
+    int tested = alpha_test_to_gcm(&bp->alpha_test, &afunc, &aref);
+    if (tev_writes_const_alpha(bp, &const_alpha) == 2) { tested = 1; afunc = GCM_GREATER; aref = 0; }   /* the program makes the test */
+    if (tested) {
         rsxSetAlphaFunc(c, afunc, aref);
         if (g_gx_state_mask & 2) rsxSetAlphaTestEnable(c, GCM_TRUE);
     } else {

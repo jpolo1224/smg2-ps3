@@ -1122,18 +1122,34 @@ int tev_const_dst_alpha(const BPState *bp, unsigned *value)
     return 1;
 }
 
-int tev_writes_const_alpha(const BPState *bp, unsigned *value)
+/* The alpha test as one comparison with a value between two steps of 8 bits: +1 the alpha has to be above it, -1 below it;
+ * 0 for a test that always passes, 2 for anything else. */
+static int const_alpha_test(const BPState *bp, float *limit)
 {
     const BPAlphaTest *at = &bp->alpha_test;
-    unsigned c0 = at->comp0 & 7u, c1 = at->comp1 & 7u;
-    int test_always = (at->logic & 3u) == 0 ? (c0 == 7u && c1 == 7u)
-                    : (at->logic & 3u) == 1 ? (c0 == 7u || c1 == 7u) : 0;
+    unsigned c = at->comp0 & 7u, other = at->comp1 & 7u, r = at->ref0 & 0xFFu;
+    const unsigned logic = at->logic & 3u;
+    if (logic > 1u) return 2;
+    if (logic == 0u ? c == 7u && other == 7u : c == 7u || other == 7u) return 0;
+    if (other != (logic == 0u ? 7u : 0u)) {
+        if (c != (logic == 0u ? 7u : 0u)) return 2;
+        c = other; r = at->ref1 & 0xFFu;
+    }
+    *limit = ((float)r + (c == 4u || c == 3u ? 0.5f : -0.5f)) / 255.0f;
+    return c == 4u || c == 6u ? 1 : c == 1u || c == 3u ? -1 : 2;
+}
+
+int tev_writes_const_alpha(const BPState *bp, unsigned *value)
+{
+    float limit;
     int blend_reads_src_alpha = bp->blend.blend_enable && !bp->blend.subtract &&
         ((bp->blend.src_factor & 7u) == 4u || (bp->blend.src_factor & 7u) == 5u ||
          (bp->blend.dst_factor & 7u) == 4u || (bp->blend.dst_factor & 7u) == 5u);
-    if (!tev_const_dst_alpha(bp, value))
+    int test;
+    if (!tev_const_dst_alpha(bp, value) || blend_reads_src_alpha)
         return 0;
-    return test_always && !blend_reads_src_alpha;
+    test = const_alpha_test(bp, &limit);
+    return test == 0 ? 1 : test != 2 && *value != 0u ? 2 : 0;
 }
 
 /* Every texture map the program samples (tev_program.h). */
@@ -1509,7 +1525,15 @@ int tev_generate(const BPState *bp, FPEmitter *e, TevProgramInfo *info)
     }
     {   /* GXSetDstAlpha, where the program can carry it (see tev_writes_const_alpha). */
         unsigned k;
-        if (tev_writes_const_alpha(bp, &k))
+        const int how = tev_writes_const_alpha(bp, &k);
+        if (how == 2) {     /* the alpha test here: the constant where it passes, 0 where the RSX is to drop the pixel */
+            float limit;
+            const int above = const_alpha_test(bp, &limit) > 0;
+            fp_emit(e, above ? FP_OP_SGT : FP_OP_SLT, 0, FP_MASK_W, FP_PREC_FP32, 0,
+                    fp_swizzle(fp_temp(0), 3, 3, 3, 3), fp_imm(limit, limit, limit, limit), fp_none());
+            fp_emit(e, FP_OP_MUL, 0, FP_MASK_W, FP_PREC_FP32, 0,
+                    fp_temp(0), fp_imm(0.0f, 0.0f, 0.0f, (float)k / 255.0f), fp_none());
+        } else if (how)
             fp_emit(e, FP_OP_MOV, 0, FP_MASK_W, FP_PREC_FP32, 0,
                     fp_imm(0.0f, 0.0f, 0.0f, (float)k / 255.0f), fp_none(), fp_none());
     }
@@ -1605,7 +1629,9 @@ static u64 tev_state_hash_full(const BPState *bp)
     MIX(g_tev_show_mode);
     MIX(g_tev_carry);
     {   unsigned k9;
-        MIX(tev_writes_const_alpha(bp, &k9) ? 0x100u | k9 : 0u);
+        const int how = tev_writes_const_alpha(bp, &k9);
+        MIX(how ? 0x100u | k9 : 0u);
+        if (how == 2) MIX(0x1000000u | (bp->raw[0xF3] & 0xFFFFFFu));
     }
     MIX(bp->genmode.num_texgens);
     MIX(bp->genmode.num_colorchans);
@@ -1726,14 +1752,16 @@ u64 tev_state_hash(const BPState *bp)
               *const sel = (const u64 *)&raw[BP_TEV_KSEL], *const reg = (const u64 *)bp->tev_last;
     u64 h = 0, l = 0x9E3779B97F4A7C15ull, head;
     unsigned k9 = 0, i;
+    int how;
     typeof(&s_known[0]) e;
 
     if (stages > BP_MAX_TEV_STAGES)
         return tev_state_hash_full(bp);
     #define MIX(x) do { const u64 v = (x); h += v; h ^= h >> 23; h += h << 9; l = (l << 29 | l >> 35) ^ v; l += l << 6; } while (0)
     head = (u64)(stages | bp->genmode.num_texgens << 8 | bp->genmode.num_colorchans << 16 | bp->genmode.num_indstages << 28 |
-                 (tev_writes_const_alpha(bp, &k9) ? 1u << 24 : 0u)) << 32 | (u32)g_tev_proj_coords;
+                 ((how = tev_writes_const_alpha(bp, &k9)) ? 1u << 24 : 0u)) << 32 | (u32)g_tev_proj_coords;
     MIX(head);
+    if (how == 2) MIX(0x1000000u | (raw[0xF3] & 0xFFFFFFu));
     MIX((u64)g_tev_intensity_maps << 32 | (u32)g_gx_state_mask);
     MIX((u64)(raw[BP_FOGPARAM3] >> 21 & 7u) << 56 | (u64)(g_tev_carry != 0) << 48 | (u64)((u32)g_tev_show_mode & 0xFFFFu) << 32 |
         (raw[BP_FOGCOLOR] & 0xFFFFFFu) | (head >> 56 & 1u ? k9 << 24 : 0u));

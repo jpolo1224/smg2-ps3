@@ -168,10 +168,10 @@ u32 tev_texmap_mask(const BPState *bp);
  * in place of the fragment's. Returns 1 and the constant when it is on. */
 int tev_const_dst_alpha(const BPState *bp, unsigned *value);
 
-/* Whether the generated program outputs that constant as its alpha itself: only
- * where nothing downstream still needs the fragment's own alpha, i.e. no alpha
- * test and no colour blend factor reading source alpha. The pipeline state
- * (gx_render.c) handles every other case through the blender. */
+/* Whether the generated program outputs that constant as its alpha itself: 1 where nothing downstream still needs the
+ * fragment's own alpha, i.e. no alpha test and no colour blend factor reading source alpha; 2 where only an alpha test of one
+ * comparison does, which the program then makes itself and outputs 0 for what fails (the RSX drops every alpha of 0). The
+ * pipeline state (gx_render.c) handles every other case through the blender. */
 int tev_writes_const_alpha(const BPState *bp, unsigned *value);
 
 /* Which texture-coordinate interpolants the generated fragment program reads,
